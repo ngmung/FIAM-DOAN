@@ -888,7 +888,7 @@ def render():
         </div>
         """, unsafe_allow_html=True)
 
-    from app_pages.admin_invite import render_tab_invite
+    from pages.company_admin.invite_user import render_tab_invite
 
     tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "🏢 Công ty",

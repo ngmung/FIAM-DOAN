@@ -29,7 +29,7 @@ query_params = st.query_params
 
 if "invite_token" in query_params:
     token = query_params["invite_token"]
-    from app_pages.activate_account import render_activation_page
+    from pages.common.activate_account import render_activation_page
     render_activation_page(token)
     st.stop()
 
