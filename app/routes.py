@@ -137,6 +137,10 @@ def render_page(page, df=None):
     # =========================
     # COMPANY ADMIN
     # =========================
+    elif page in ["Command Center", "AI Command Center"]:
+        from pages.company_admin.command_center import render_command_center
+        render_command_center()
+        
     elif page in ["Upload dữ liệu", "Dữ liệu"]:
         try:
             from pages.company_admin.upload_data import render

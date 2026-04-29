@@ -15,6 +15,7 @@ ROLE_ALLOWED_PAGES = {
     ],
 
     "CompanyAdmin": [
+        "Command Center",
         "Tổng quan",
         "Quản trị công ty",
         "Upload dữ liệu",
