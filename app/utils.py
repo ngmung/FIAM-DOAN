@@ -1,12 +1,14 @@
 import pandas as pd
 import streamlit as st
+from app.company_paths import get_company_path
 
 
-DASHBOARD_PATH = "../csv_preview/dashboard.csv"
-SHAP_GLOBAL_PATH = "../data/gold/shap_global.csv"
-SHAP_PER_KH_PATH = "../data/gold/shap_per_customer.csv"
+company_id = "company_1_phuong_bac"
+
+DASHBOARD_PATH = get_company_path(company_id, "marts/risk_dashboard_table.csv")
+SHAP_GLOBAL_PATH = get_company_path(company_id, "gold/shap_global.csv")
+SHAP_PER_KH_PATH = get_company_path(company_id, "gold/shap_per_customer.csv")
 BENCHMARK_PATH = "../reports/benchmark_results.json"
-
 
 @st.cache_data
 def load_dashboard():
