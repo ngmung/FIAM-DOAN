@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Đăng ký doanh nghiệp dùng thử — FIAM</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230bbf8a'/><polygon points='50,18 78,50 50,82 22,50' fill='none' stroke='white' stroke-width='4' stroke-linejoin='round'/></svg>">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:'Be Vietnam Pro',-apple-system,'Segoe UI',Roboto,sans-serif}
+
+:root{
+  --teal:#0bbf8a;
+  --teal2:#09a878;
+  --teal3:#078a63;
+  --teal-light:#e6f9f3;
+  --teal-mid:#d4f5eb;
+  --text:#0a1f14;
+  --muted:#4d6b5e;
+  --border:#d4ece4;
+  --bg:#f2fbf7;
+  --danger:#ef4444;
+}
+
+body{background:var(--bg);min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:32px 16px}
+
+.card{background:white;border-radius:16px;width:100%;max-width:560px;padding:36px 44px;box-shadow:0 2px 24px rgba(11,191,138,.1);border:1px solid var(--border)}
+
+/* ── LOGO ───────────────────────────────────────────────── */
+.logo-wrap{text-align:center;margin-bottom:22px}
+.logo-box{display:inline-flex;align-items:center;gap:10px}
+.logo-icon{
+  width:44px;height:44px;
+  background:var(--teal);
+  border-radius:12px;display:flex;align-items:center;justify-content:center;
+  box-shadow:0 4px 12px rgba(11,191,138,.3)
+}
+.logo-name{font-size:24px;font-weight:800;color:var(--teal3)}
+.logo-sub{font-size:11px;color:var(--muted);margin-top:2px;text-align:center}
+
+/* ── TIÊU ĐỀ ────────────────────────────────────────────── */
+.form-title{font-size:24px;font-weight:700;color:var(--text);text-align:center;margin-bottom:6px}
+.form-sub{font-size:14px;color:var(--muted);text-align:center;margin-bottom:24px}
+
+/* ── SECTION HEADER ─────────────────────────────────────── */
+.section-title{
+  display:flex;align-items:center;gap:8px;
+  font-size:13px;font-weight:700;color:var(--teal3);
+  text-transform:uppercase;letter-spacing:.5px;
+  margin:18px 0 14px 0;
+  padding-bottom:10px;
+  border-bottom:1px solid var(--border);
+}
+.section-title svg{flex-shrink:0}
+
+/* ── FIELDS ─────────────────────────────────────────────── */
+.field-row{display:flex;gap:12px}
+.field-row .field{flex:1}
+
+.field{margin-bottom:14px}
+.field label{font-size:13px;font-weight:500;color:#374151;display:block;margin-bottom:5px}
+
+.input-wrap{position:relative}
+.field input,
+.field select{
+  width:100%;height:48px;
+  border:1.5px solid var(--border);
+  border-radius:8px;
+  padding:0 16px 0 42px;font-size:14px;color:var(--text);
+  background:white;outline:none;transition:border-color .2s,box-shadow .2s;
+  appearance:none;-webkit-appearance:none;
+}
+.field select{
+  background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1L6 6L11 1' stroke='%234d6b5e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 16px center;
+  padding-right:38px;cursor:pointer;
+}
+.field input:focus,
+.field select:focus{
+  border-color:var(--teal);
+  box-shadow:0 0 0 3px rgba(11,191,138,.1)
+}
+.field input::placeholder{color:#a8c4ba}
+.field input.is-error,
+.field select.is-error{border-color:var(--danger);box-shadow:0 0 0 3px rgba(239,68,68,.08)}
+.field input.is-success,
+.field select.is-success{
+  border-color:var(--teal);
+  box-shadow:0 0 0 3px rgba(11,191,138,.06)
+}
+
+.input-icon{
+  position:absolute;left:14px;top:50%;transform:translateY(-50%);
+  color:#8bbfaa;pointer-events:none;
+}
+
+.pass-eye{position:absolute;right:14px;top:50%;transform:translateY(-50%);cursor:pointer;color:#8bbfaa;font-size:18px;user-select:none}
+
+.field-msg{font-size:12px;margin-top:5px;min-height:16px;display:flex;align-items:center;gap:4px;transition:all .2s}
+.field-msg.err{color:var(--danger)}
+.field-msg.ok{color:var(--teal3)}
+
+/* ── PASSWORD RULES BOX (luôn hiện như ảnh) ─────────────── */
+.pass-rules-box{
+  background:var(--teal-light);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:12px 16px;
+  margin:6px 0 16px 0;
+}
+.pass-rules-title{
+  font-size:12px;color:var(--teal3);font-weight:700;
+  text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px;
+  display:flex;align-items:center;gap:6px;
+}
+.pass-rules-grid{
+  display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;
+}
+.pass-rule{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;transition:color .2s}
+.pass-rule .r-icon{font-size:11px;width:14px;text-align:center;flex-shrink:0;color:var(--teal)}
+.pass-rule.pass{color:var(--teal3)}
+.pass-rule.pass .r-icon{color:var(--teal)}
+.pass-rule.fail{color:var(--danger)}
+.pass-rule.fail .r-icon{color:var(--danger)}
+
+/* ── CHECKBOX ĐIỀU KHOẢN ────────────────────────────────── */
+.terms-box{
+  display:flex;align-items:flex-start;gap:10px;
+  margin:8px 0 18px 0;font-size:13px;color:var(--muted);line-height:1.5;
+}
+.terms-box input[type="checkbox"]{
+  width:18px;height:18px;flex-shrink:0;margin-top:2px;
+  accent-color:var(--teal);cursor:pointer;
+}
+.terms-box a{color:var(--teal);text-decoration:none;font-weight:500}
+.terms-box a:hover{text-decoration:underline}
+
+/* ── BUTTON SUBMIT ──────────────────────────────────────── */
+.btn-submit{
+  width:100%;height:52px;
+  background:linear-gradient(135deg,var(--teal3),var(--teal));
+  border:none;border-radius:8px;
+  color:white;font-size:16px;font-weight:700;cursor:not-allowed;
+  transition:all .2s;margin-bottom:14px;
+  box-shadow:0 4px 12px rgba(11,191,138,.2);
+  opacity:.55;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+}
+.btn-submit.ready{opacity:1;cursor:pointer}
+.btn-submit.ready:hover{transform:translateY(-1px);box-shadow:0 8px 24px rgba(11,191,138,.35)}
+.btn-submit.ready:active{transform:translateY(0)}
+.btn-submit:disabled{opacity:.55;cursor:not-allowed;transform:none}
+
+.login-link{text-align:center;font-size:14px;color:var(--muted)}
+.login-link a{color:var(--teal);font-weight:600;text-decoration:none}
+
+/* ── SUCCESS BANNER ─────────────────────────────────────── */
+.success-card{display:none;text-align:center;padding:20px 0}
+.success-card.show{display:block}
+.success-icon{
+  width:80px;height:80px;margin:0 auto 20px;
+  background:var(--teal-light);border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  border:3px solid var(--teal);
+}
+.success-title{font-size:24px;font-weight:700;color:var(--teal3);margin-bottom:12px}
+.success-msg{font-size:15px;color:var(--muted);line-height:1.6;margin-bottom:24px;padding:0 12px}
+.success-msg strong{color:var(--text);font-weight:600}
+.success-info{
+  background:var(--teal-light);border:1px solid var(--border);
+  border-radius:10px;padding:14px 18px;text-align:left;
+  font-size:13px;color:var(--muted);line-height:1.7;margin-bottom:20px;
+}
+.success-info strong{color:var(--teal3)}
+.btn-back{
+  display:inline-block;padding:12px 28px;
+  background:linear-gradient(135deg,var(--teal3),var(--teal));
+  color:white;text-decoration:none;border-radius:8px;
+  font-size:14px;font-weight:600;
+  box-shadow:0 4px 12px rgba(11,191,138,.2);
+  transition:all .2s;
+}
+.btn-back:hover{transform:translateY(-1px);box-shadow:0 8px 24px rgba(11,191,138,.35)}
+
+.footer-links{text-align:center;margin-top:20px;font-size:12px;color:#8bbfaa}
+.footer-links a{color:#8bbfaa;text-decoration:none;margin:0 8px}
+.footer-links a:hover{color:var(--teal)}
+
+@media(max-width:520px){
+  .card{padding:28px 24px}
+  .field-row{flex-direction:column;gap:0}
+  .pass-rules-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<div class="card" id="cardForm">
+  <!-- ── LOGO ───────────────────────────────────────────── -->
+  <div class="logo-wrap">
+    <div class="logo-box">
+      <div class="logo-icon">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 2L2 7l10 5 10-5-10-5z" fill="white"/>
+          <path d="M2 12l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M2 17l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <span class="logo-name">FIAM</span>
+    </div>
+    <div class="logo-sub">Financial Analytics Platform</div>
+  </div>
+
+  <div class="form-title">Đăng ký doanh nghiệp dùng thử FIAM</div>
+  <div class="form-sub">Tạo workspace công ty và tài khoản quản trị</div>
+
+  <!-- ── SECTION 1: THÔNG TIN CÔNG TY ───────────────────── -->
+  <div class="section-title">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M15 9h.01M9 13h.01M15 13h.01M9 17h.01M15 17h.01"/>
+    </svg>
+    Thông tin công ty
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label>Tên công ty <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14"/></svg>
+        </span>
+        <input type="text" id="tenCty" placeholder="Nhập tên công ty">
+      </div>
+      <div class="field-msg" id="msgTenCty"></div>
+    </div>
+    <div class="field">
+      <label>Mã số thuế <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+        </span>
+        <input type="text" id="mst" placeholder="Nhập mã số thuế">
+      </div>
+      <div class="field-msg" id="msgMst"></div>
+    </div>
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label>Loại hình kinh doanh <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        </span>
+        <select id="loaiHinh">
+          <option value="">Chọn loại hình kinh doanh</option>
+          <option value="tnhh">Công ty TNHH</option>
+          <option value="cp">Công ty Cổ phần</option>
+          <option value="dntn">Doanh nghiệp tư nhân</option>
+          <option value="hkd">Hộ kinh doanh</option>
+          <option value="khac">Khác</option>
+        </select>
+      </div>
+      <div class="field-msg" id="msgLoaiHinh"></div>
+    </div>
+    <div class="field">
+      <label>Ngành nghề <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zM16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+        </span>
+        <select id="nganhNghe">
+          <option value="">Chọn ngành nghề</option>
+          <option value="ke-toan">Dịch vụ kế toán - kiểm toán</option>
+          <option value="thuong-mai">Thương mại - bán lẻ</option>
+          <option value="san-xuat">Sản xuất</option>
+          <option value="xay-dung">Xây dựng - bất động sản</option>
+          <option value="van-tai">Vận tải - logistics</option>
+          <option value="cntt">Công nghệ thông tin</option>
+          <option value="giao-duc">Giáo dục - đào tạo</option>
+          <option value="y-te">Y tế - chăm sóc sức khỏe</option>
+          <option value="dich-vu">Dịch vụ khác</option>
+        </select>
+      </div>
+      <div class="field-msg" id="msgNganhNghe"></div>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Thành phố / Tỉnh thành <span style="color:var(--danger)">*</span></label>
+    <div class="input-wrap">
+      <span class="input-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      </span>
+      <select id="thanhPho">
+        <option value="">Chọn thành phố / tỉnh thành</option>
+        <option value="hn">Hà Nội</option>
+        <option value="hcm">TP. Hồ Chí Minh</option>
+        <option value="dn">Đà Nẵng</option>
+        <option value="hp">Hải Phòng</option>
+        <option value="ct">Cần Thơ</option>
+        <option value="phu-tho">Phú Thọ</option>
+        <option value="bn">Bắc Ninh</option>
+        <option value="bg">Bắc Giang</option>
+        <option value="qn">Quảng Ninh</option>
+        <option value="bd">Bình Dương</option>
+        <option value="dnai">Đồng Nai</option>
+        <option value="khac">Tỉnh thành khác</option>
+      </select>
+    </div>
+    <div class="field-msg" id="msgThanhPho"></div>
+  </div>
+
+  <!-- ── SECTION 2: THÔNG TIN NGƯỜI QUẢN TRỊ ────────────── -->
+  <div class="section-title">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+    </svg>
+    Thông tin người quản trị (tài khoản quản trị đầu tiên)
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label>Họ và đệm <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        </span>
+        <input type="text" id="hoDem" placeholder="Nhập họ và đệm">
+      </div>
+      <div class="field-msg" id="msgHoDem"></div>
+    </div>
+    <div class="field">
+      <label>Tên <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        </span>
+        <input type="text" id="ten" placeholder="Nhập tên">
+      </div>
+      <div class="field-msg" id="msgTen"></div>
+    </div>
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label>Email <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+        </span>
+        <input type="email" id="email" placeholder="Nhập email">
+      </div>
+      <div class="field-msg" id="msgEmail"></div>
+    </div>
+    <div class="field">
+      <label>Số điện thoại <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+        </span>
+        <input type="tel" id="sdt" placeholder="Nhập số điện thoại">
+      </div>
+      <div class="field-msg" id="msgSdt"></div>
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Tên đăng nhập <span style="color:var(--danger)">*</span></label>
+    <div class="input-wrap">
+      <span class="input-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6M19 8v6"/></svg>
+      </span>
+      <input type="text" id="regUser" placeholder="Nhập tên đăng nhập (dùng để đăng nhập hệ thống)">
+    </div>
+    <div class="field-msg" id="msgUser"></div>
+  </div>
+
+  <div class="field-row">
+    <div class="field">
+      <label>Mật khẩu <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </span>
+        <input type="password" id="regPass" placeholder="Nhập mật khẩu">
+        <span class="pass-eye" onclick="togglePass('regPass',this)">👁</span>
+      </div>
+      <div class="field-msg" id="msgPass"></div>
+    </div>
+    <div class="field">
+      <label>Xác nhận mật khẩu <span style="color:var(--danger)">*</span></label>
+      <div class="input-wrap">
+        <span class="input-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </span>
+        <input type="password" id="regPass2" placeholder="Nhập lại mật khẩu">
+        <span class="pass-eye" onclick="togglePass('regPass2',this)">👁</span>
+      </div>
+      <div class="field-msg" id="msgPass2"></div>
+    </div>
+  </div>
+
+  <!-- ── PASSWORD RULES ─────────────────────────────────── -->
+  <div class="pass-rules-box">
+    <div class="pass-rules-title">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="10"/></svg>
+      Yêu cầu mật khẩu
+    </div>
+    <div class="pass-rules-grid">
+      <div class="pass-rule" id="rule-len"><span class="r-icon">✓</span>Ít nhất 8 ký tự</div>
+      <div class="pass-rule" id="rule-lower"><span class="r-icon">✓</span>Có chữ thường (a-z)</div>
+      <div class="pass-rule" id="rule-upper"><span class="r-icon">✓</span>Có chữ in hoa (A-Z)</div>
+      <div class="pass-rule" id="rule-num"><span class="r-icon">✓</span>Có ít nhất một số (0-9)</div>
+    </div>
+  </div>
+
+  <!-- ── ĐIỀU KHOẢN ─────────────────────────────────────── -->
+  <div class="terms-box">
+    <input type="checkbox" id="agreeTerms">
+    <label for="agreeTerms">
+      Tôi đồng ý với các <a href="#">điều khoản</a> và
+      <a href="#">chính sách bảo vệ dữ liệu cá nhân</a> của FIAM <span style="color:var(--danger)">*</span>
+    </label>
+  </div>
+
+  <!-- ── BUTTON SUBMIT ──────────────────────────────────── -->
+  <button class="btn-submit" id="btnSubmit" onclick="doRegister()">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+    </svg>
+    Gửi yêu cầu đăng ký
+  </button>
+
+  <div class="login-link">
+    Đã có tài khoản? <a href="login.html">Đăng nhập</a>
+  </div>
+</div>
+
+<!-- Success page giờ render bên Streamlit (auth.py) sau khi xử lý xong -->
+
+<div class="footer-links">
+  <a href="#">Trợ giúp</a> | <a href="#">Tiếng Việt</a> | <a href="#">Liên hệ</a>
+</div>
+
+<script>
+// ── STATE ───────────────────────────────────────────────
+const fields = ['tenCty','mst','loaiHinh','nganhNghe','thanhPho',
+                'hoDem','ten','email','sdt','user','pass','pass2','terms'];
+const touched = {}; const valid = {};
+fields.forEach(f => { touched[f]=false; valid[f]=false; });
+
+// ── HELPERS ─────────────────────────────────────────────
+function setOk(inputId, msgId, msg) {
+  const el = document.getElementById(inputId);
+  const mg = document.getElementById(msgId);
+  el.classList.remove('is-error'); el.classList.add('is-success');
+  mg.className = 'field-msg ok';
+  mg.innerHTML = msg ? '✓ ' + msg : '';
+}
+function setErr(inputId, msgId, msg) {
+  const el = document.getElementById(inputId);
+  const mg = document.getElementById(msgId);
+  el.classList.remove('is-success'); el.classList.add('is-error');
+  mg.className = 'field-msg err';
+  mg.innerHTML = '✗ ' + msg;
+}
+function updateBtn() {
+  const btn = document.getElementById('btnSubmit');
+  btn.className = 'btn-submit' + (Object.values(valid).every(Boolean) ? ' ready' : '');
+}
+
+// ── BIND TEXT/SELECT FIELDS ─────────────────────────────
+function bind(id, key, checkFn) {
+  const el = document.getElementById(id);
+  el.addEventListener('blur', () => { touched[key]=true; checkFn(); });
+  el.addEventListener('input', () => { if(touched[key]) checkFn(); });
+  el.addEventListener('change', () => { touched[key]=true; checkFn(); });
+}
+
+// ── VALIDATORS ──────────────────────────────────────────
+function checkTenCty(){const v=document.getElementById('tenCty').value.trim();
+  if(!v){setErr('tenCty','msgTenCty','Vui lòng nhập tên công ty');valid.tenCty=false;}
+  else if(v.length<2){setErr('tenCty','msgTenCty','Tên công ty quá ngắn');valid.tenCty=false;}
+  else{setOk('tenCty','msgTenCty','Hợp lệ');valid.tenCty=true;}updateBtn();}
+
+function checkMst(){const v=document.getElementById('mst').value.trim();
+  if(!v){setErr('mst','msgMst','Vui lòng nhập mã số thuế');valid.mst=false;}
+  else if(!/^[0-9-]{10,14}$/.test(v)){setErr('mst','msgMst','Mã số thuế phải là 10-13 chữ số');valid.mst=false;}
+  else{setOk('mst','msgMst','Hợp lệ');valid.mst=true;}updateBtn();}
+
+function checkLoaiHinh(){const v=document.getElementById('loaiHinh').value;
+  if(!v){setErr('loaiHinh','msgLoaiHinh','Vui lòng chọn loại hình');valid.loaiHinh=false;}
+  else{setOk('loaiHinh','msgLoaiHinh','');valid.loaiHinh=true;}updateBtn();}
+
+function checkNganhNghe(){const v=document.getElementById('nganhNghe').value;
+  if(!v){setErr('nganhNghe','msgNganhNghe','Vui lòng chọn ngành nghề');valid.nganhNghe=false;}
+  else{setOk('nganhNghe','msgNganhNghe','');valid.nganhNghe=true;}updateBtn();}
+
+function checkThanhPho(){const v=document.getElementById('thanhPho').value;
+  if(!v){setErr('thanhPho','msgThanhPho','Vui lòng chọn thành phố');valid.thanhPho=false;}
+  else{setOk('thanhPho','msgThanhPho','');valid.thanhPho=true;}updateBtn();}
+
+function checkHoDem(){const v=document.getElementById('hoDem').value.trim();
+  if(!v){setErr('hoDem','msgHoDem','Vui lòng nhập họ và đệm');valid.hoDem=false;}
+  else if(v.length<2){setErr('hoDem','msgHoDem','Họ đệm quá ngắn');valid.hoDem=false;}
+  else{setOk('hoDem','msgHoDem','Hợp lệ');valid.hoDem=true;}updateBtn();}
+
+function checkTen(){const v=document.getElementById('ten').value.trim();
+  if(!v){setErr('ten','msgTen','Vui lòng nhập tên');valid.ten=false;}
+  else{setOk('ten','msgTen','Hợp lệ');valid.ten=true;}updateBtn();}
+
+function checkEmail(){const v=document.getElementById('email').value.trim();
+  const re=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if(!v){setErr('email','msgEmail','Vui lòng nhập email');valid.email=false;}
+  else if(!re.test(v)){setErr('email','msgEmail','Email không hợp lệ');valid.email=false;}
+  else{setOk('email','msgEmail','Email hợp lệ');valid.email=true;}updateBtn();}
+
+function checkSdt(){const v=document.getElementById('sdt').value.trim();
+  if(!v){setErr('sdt','msgSdt','Vui lòng nhập số điện thoại');valid.sdt=false;}
+  else if(!/^(0|\+84)[0-9]{9,10}$/.test(v.replace(/\s|-/g,''))){setErr('sdt','msgSdt','Số điện thoại không hợp lệ');valid.sdt=false;}
+  else{setOk('sdt','msgSdt','Hợp lệ');valid.sdt=true;}updateBtn();}
+
+function checkUser(){const v=document.getElementById('regUser').value.trim();
+  if(!v){setErr('regUser','msgUser','Vui lòng nhập tên đăng nhập');valid.user=false;}
+  else if(v.length<4){setErr('regUser','msgUser','Tên đăng nhập tối thiểu 4 ký tự');valid.user=false;}
+  else if(!/^[a-zA-Z0-9_]+$/.test(v)){setErr('regUser','msgUser','Chỉ dùng chữ, số và dấu _');valid.user=false;}
+  else{setOk('regUser','msgUser','Tên đăng nhập hợp lệ');valid.user=true;}updateBtn();}
+
+function checkPass(){
+  const v=document.getElementById('regPass').value;
+  updateRules(v);
+  const allOk = v.length>=8 && /[A-Z]/.test(v) && /[a-z]/.test(v) && /[0-9]/.test(v);
+  if(!v){setErr('regPass','msgPass','Vui lòng nhập mật khẩu');valid.pass=false;}
+  else if(!allOk){setErr('regPass','msgPass','Mật khẩu chưa đủ mạnh');valid.pass=false;}
+  else{setOk('regPass','msgPass','Mật khẩu mạnh');valid.pass=true;}
+  if(touched.pass2) checkPass2();
+  updateBtn();
+}
+
+function checkPass2(){
+  const p1=document.getElementById('regPass').value;
+  const v=document.getElementById('regPass2').value;
+  if(!v){setErr('regPass2','msgPass2','Vui lòng xác nhận mật khẩu');valid.pass2=false;}
+  else if(v!==p1){setErr('regPass2','msgPass2','Mật khẩu không khớp');valid.pass2=false;}
+  else{setOk('regPass2','msgPass2','Khớp với mật khẩu');valid.pass2=true;}
+  updateBtn();
+}
+
+function updateRules(v){
+  const rules=[
+    {id:'rule-len',ok:v.length>=8},
+    {id:'rule-lower',ok:/[a-z]/.test(v)},
+    {id:'rule-upper',ok:/[A-Z]/.test(v)},
+    {id:'rule-num',ok:/[0-9]/.test(v)}
+  ];
+  rules.forEach(r=>{
+    const el=document.getElementById(r.id);
+    el.className='pass-rule '+(v?(r.ok?'pass':'fail'):'');
+    el.querySelector('.r-icon').textContent = !v ? '✓' : (r.ok?'✓':'✗');
+  });
+}
+
+function checkTerms(){
+  const c=document.getElementById('agreeTerms').checked;
+  valid.terms=c; updateBtn();
+}
+
+// ── BIND ALL ─────────────────────────────────────────────
+bind('tenCty','tenCty',checkTenCty);
+bind('mst','mst',checkMst);
+bind('loaiHinh','loaiHinh',checkLoaiHinh);
+bind('nganhNghe','nganhNghe',checkNganhNghe);
+bind('thanhPho','thanhPho',checkThanhPho);
+bind('hoDem','hoDem',checkHoDem);
+bind('ten','ten',checkTen);
+bind('email','email',checkEmail);
+bind('sdt','sdt',checkSdt);
+bind('regUser','user',checkUser);
+
+document.getElementById('regPass').addEventListener('input',()=>{touched.pass=true;checkPass();});
+document.getElementById('regPass').addEventListener('blur',()=>{touched.pass=true;checkPass();});
+document.getElementById('regPass2').addEventListener('input',()=>{touched.pass2=true;checkPass2();});
+document.getElementById('regPass2').addEventListener('blur',()=>{touched.pass2=true;checkPass2();});
+document.getElementById('agreeTerms').addEventListener('change',checkTerms);
+
+// ── TOGGLE PASSWORD ─────────────────────────────────────
+function togglePass(id, eyeEl){
+  const i=document.getElementById(id);
+  i.type = i.type==='password' ? 'text' : 'password';
+  eyeEl.textContent = i.type==='password' ? '👁' : '🙈';
+}
+
+// ── SUBMIT ──────────────────────────────────────────────
+function doRegister(){
+  // Force validate tất cả
+  Object.keys(touched).forEach(k=>touched[k]=true);
+  checkTenCty();checkMst();checkLoaiHinh();checkNganhNghe();checkThanhPho();
+  checkHoDem();checkTen();checkEmail();checkSdt();checkUser();
+  checkPass();checkPass2();checkTerms();
+
+  if(!Object.values(valid).every(Boolean)){
+    // Scroll lên field lỗi đầu tiên
+    const firstErr = document.querySelector('.is-error');
+    if(firstErr) firstErr.scrollIntoView({behavior:'smooth',block:'center'});
+    return;
+  }
+
+  // Disable button + đổi text loading
+  const btn = document.getElementById('btnSubmit');
+  btn.disabled = true;
+  btn.innerHTML = '⏳ Đang gửi yêu cầu...';
+
+  // Gói payload gửi sang Streamlit — TÊN PARAMS KHỚP auth.py
+  // auth.py sẽ đọc qua st.query_params và gọi register_company_admin()
+  const payload = {
+    action: 'register_company',
+    // ── Thông tin công ty ──
+    company_name:  document.getElementById('tenCty').value.trim(),
+    tax:           document.getElementById('mst').value.trim(),
+    business_type: document.getElementById('loaiHinh').value,
+    industry:      document.getElementById('nganhNghe').value,
+    city:          document.getElementById('thanhPho').value,
+    // ── Thông tin admin đầu tiên ──
+    ho_dem:   document.getElementById('hoDem').value.trim(),
+    ten:      document.getElementById('ten').value.trim(),
+    email:    document.getElementById('email').value.trim(),
+    phone:    document.getElementById('sdt').value.trim(),
+    username: document.getElementById('regUser').value.trim(),
+    password: document.getElementById('regPass').value,
+  };
+
+  // Redirect sang Streamlit (port 8501) — auth.py sẽ:
+  //   1. Đọc params từ URL
+  //   2. Gọi register_company_admin() — tạo company + user + link trong 1 transaction
+  //   3. Hiển thị màn hình success/error riêng của Streamlit
+  // 
+  // Lý do dùng redirect thay vì fetch: Streamlit không trả JSON,
+  // mà chính nó render UI dựa trên query params → phải để trình duyệt đi tới đó.
+  window.location.href = 'http://localhost:8501/?' + new URLSearchParams(payload).toString();
+}
+
+// ── ENTER = SUBMIT ──────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if(e.key==='Enter' && e.target.tagName!=='SELECT') doRegister();
+});
+</script>
+</body>
+</html>

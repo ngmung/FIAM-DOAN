@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Đăng nhập — FIAM</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230bbf8a'/><polygon points='50,18 78,50 50,82 22,50' fill='none' stroke='white' stroke-width='4' stroke-linejoin='round'/></svg>">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:'Be Vietnam Pro',-apple-system,'Segoe UI',sans-serif}
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800;900&display=swap');
+
+:root{
+  --teal:#0bbf8a;--teal2:#09a878;--teal3:#078a63;
+  --dark:#0a2218;--dark2:#0d2d20;
+  --text:#0a1f14;--muted:#4d6b5e;
+}
+
+body{
+  min-height:100vh;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  background:linear-gradient(160deg,var(--dark) 0%,var(--dark2) 50%,#0a3020 100%);
+  position:relative;overflow:hidden;padding:20px;
+}
+body::before{content:'';position:absolute;top:-200px;left:-200px;width:600px;height:600px;background:radial-gradient(circle,rgba(11,191,138,.12) 0%,transparent 70%);animation:blob 8s ease-in-out infinite;pointer-events:none}
+body::after{content:'';position:absolute;bottom:-200px;right:-200px;width:500px;height:500px;background:radial-gradient(circle,rgba(11,191,138,.08) 0%,transparent 70%);animation:blob 10s ease-in-out infinite 2s;pointer-events:none}
+@keyframes blob{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(30px,-20px) scale(1.05)}66%{transform:translate(-20px,10px) scale(.95)}}
+
+.topbar{position:fixed;top:0;left:0;right:0;display:flex;justify-content:flex-end;align-items:center;gap:20px;padding:12px 28px;z-index:10}
+.topbar-link{font-size:13px;color:rgba(255,255,255,.55);cursor:pointer;display:flex;align-items:center;gap:5px;text-decoration:none;transition:color .2s}
+.topbar-link:hover{color:#fff}
+
+.card{
+  display:flex;border-radius:20px;overflow:hidden;
+  width:100%;max-width:820px;
+  box-shadow:0 32px 80px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.06);
+  position:relative;z-index:1;
+}
+
+/* LEFT — teal gradient */
+.left{
+  width:360px;flex-shrink:0;
+  background:linear-gradient(160deg,var(--teal3) 0%,var(--teal2) 50%,var(--teal) 100%);
+  padding:36px 32px;
+  display:flex;flex-direction:column;align-items:center;
+  position:relative;overflow:hidden;
+}
+.left::before{content:'';position:absolute;top:-60px;left:-60px;width:200px;height:200px;background:rgba(255,255,255,.08);border-radius:50%}
+.left::after{content:'';position:absolute;bottom:-40px;right:-40px;width:160px;height:160px;background:rgba(255,255,255,.05);border-radius:50%}
+
+.left-logo{display:flex;align-items:center;gap:8px;margin-bottom:18px;z-index:1}
+.left-logo-icon{width:38px;height:38px;background:rgba(255,255,255,.2);border-radius:10px;display:flex;align-items:center;justify-content:center;border:1.5px solid rgba(255,255,255,.3)}
+.left-logo-name{color:white;font-size:19px;font-weight:800}
+.left-badge{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);border-radius:20px;padding:4px 14px;font-size:11px;color:rgba(255,255,255,.9);font-weight:600;margin-bottom:14px;z-index:1;letter-spacing:.8px}
+.left-title{font-size:22px;font-weight:900;color:white;text-align:center;line-height:1.25;margin-bottom:6px;z-index:1;text-transform:uppercase;letter-spacing:-.3px}
+.left-sub{font-size:12px;color:rgba(255,255,255,.7);text-align:center;margin-bottom:20px;z-index:1}
+
+/* Robot — teal tones */
+.robot-wrap{position:relative;z-index:1;margin-bottom:16px;padding:0 70px}
+.robot{display:flex;flex-direction:column;align-items:center}
+.r-head{width:80px;height:74px;background:linear-gradient(160deg,#e6f9f3,#b2f0da);border-radius:20px;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 24px rgba(0,0,0,.2),0 0 0 3px rgba(255,255,255,.2);position:relative;margin-bottom:3px}
+.r-ear{position:absolute;top:50%;transform:translateY(-50%);width:10px;height:28px;background:linear-gradient(180deg,#b2f0da,#5de8b8);border-radius:5px}
+.r-ear.l{left:-12px}.r-ear.r{right:-12px}
+.r-ant{position:absolute;top:-16px;left:50%;transform:translateX(-50%);width:3px;height:14px;background:rgba(255,255,255,.5);border-radius:2px}
+.r-ant::after{content:'';position:absolute;top:-5px;left:50%;transform:translateX(-50%);width:9px;height:9px;background:var(--teal);border-radius:50%;box-shadow:0 0 10px var(--teal)}
+.r-eyes{display:flex;gap:14px}
+.r-eye{width:17px;height:17px;background:var(--teal3);border-radius:50%;box-shadow:0 0 10px rgba(7,138,99,.5);position:relative}
+.r-eye::after{content:'';position:absolute;top:3px;right:3px;width:5px;height:5px;background:white;border-radius:50%}
+.r-mouth{width:22px;height:3px;background:var(--teal2);border-radius:2px;margin-top:6px}
+.r-neck{width:16px;height:8px;background:#b2f0da;border-radius:0 0 3px 3px}
+.r-body{width:100px;height:74px;background:linear-gradient(160deg,#e6f9f3,#b2f0da);border-radius:14px;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(0,0,0,.15),0 0 0 2px rgba(255,255,255,.2);position:relative}
+.r-arm{position:absolute;top:10px;width:12px;height:42px;background:linear-gradient(180deg,#b2f0da,#5de8b8);border-radius:6px}
+.r-arm.l{left:-13px;transform:rotate(6deg)}.r-arm.r{right:-13px;transform:rotate(-6deg)}
+.r-chest{display:flex;gap:5px}
+.r-dot{width:10px;height:10px;border-radius:50%}
+.r-legs{display:flex;gap:12px;margin-top:3px}
+.r-leg{width:17px;height:24px;background:linear-gradient(180deg,#b2f0da,#5de8b8);border-radius:0 0 7px 7px}
+.r-glow{width:120px;height:16px;background:rgba(255,255,255,.12);border-radius:50%;filter:blur(4px);margin-top:-6px}
+
+.fc{position:absolute;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:5px 10px;font-size:10px;color:white;font-weight:600;display:flex;align-items:center;gap:5px;white-space:nowrap}
+.fc1{top:30px;left:-8px;animation:fc 3s ease-in-out infinite}
+.fc2{top:24px;right:-8px;animation:fc 3.5s ease-in-out infinite .5s}
+.fc3{bottom:36px;left:-12px;animation:fc 4s ease-in-out infinite 1s}
+.fc4{bottom:28px;right:-8px;animation:fc 3.2s ease-in-out infinite .8s}
+@keyframes fc{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+
+.left-pills{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;z-index:1;margin-top:4px}
+.left-pill{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);border-radius:20px;padding:4px 10px;font-size:10px;color:rgba(255,255,255,.9);font-weight:500}
+
+/* RIGHT */
+.right{flex:1;background:white;padding:36px 40px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.right-logo{text-align:center;margin-bottom:20px}
+.right-logo-wrap{display:inline-flex;align-items:center;gap:7px;margin-bottom:3px}
+.right-logo-icon{width:32px;height:32px;background:var(--teal);border-radius:8px;display:flex;align-items:center;justify-content:center}
+.right-logo-name{font-size:18px;font-weight:800;color:var(--teal3)}
+.right-logo-sub{font-size:10px;color:#94a3b8}
+.form-title{font-size:22px;font-weight:700;color:var(--text);margin-bottom:20px;text-align:center}
+
+.field{margin-bottom:13px;width:100%}
+.field input{width:100%;height:48px;border:1.5px solid #d4ece4;border-radius:10px;padding:0 16px;font-size:14px;color:var(--text);background:#f2fbf7;outline:none;transition:all .2s;font-family:inherit}
+.field input:focus{border-color:var(--teal);background:white;box-shadow:0 0 0 3px rgba(11,191,138,.1)}
+.field input::placeholder{color:#8bbfaa}
+.pass-wrap{position:relative}
+.pass-wrap input{padding-right:44px}
+.pass-eye{position:absolute;right:14px;top:50%;transform:translateY(-50%);cursor:pointer;color:#8bbfaa;font-size:18px;user-select:none}
+
+.btn-submit{width:100%;height:50px;background:linear-gradient(135deg,var(--teal3),var(--teal));border:none;border-radius:10px;color:white;font-size:15px;font-weight:700;cursor:pointer;transition:all .2s;box-shadow:0 6px 18px rgba(11,191,138,.28);margin:6px 0 14px;font-family:inherit}
+.btn-submit:hover{transform:translateY(-1px);box-shadow:0 10px 26px rgba(11,191,138,.38)}
+
+.form-links{display:flex;justify-content:space-between;width:100%;margin-bottom:14px}
+.form-links a{font-size:13px;color:var(--teal);text-decoration:none;font-weight:500}
+.form-links a:hover{text-decoration:underline}
+
+.divider{display:flex;align-items:center;gap:10px;width:100%;margin-bottom:14px}
+.divider hr{flex:1;border:none;border-top:1px solid #d4ece4}
+.divider span{font-size:12px;color:#8bbfaa;white-space:nowrap}
+
+.social-row{display:flex;justify-content:center;gap:12px;width:100%;margin-bottom:16px}
+.social-btn{width:52px;height:52px;border-radius:12px;border:1.5px solid #d4ece4;background:white;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:all .2s}
+.social-btn:hover{border-color:var(--teal);box-shadow:0 4px 12px rgba(11,191,138,.15);transform:translateY(-2px)}
+
+.footer-note{font-size:12px;color:#8bbfaa;text-align:center}
+.footer-note a{color:var(--teal);text-decoration:none;font-weight:500}
+.footer-note a:hover{text-decoration:underline}
+
+.err-box{background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:9px 13px;font-size:13px;color:#dc2626;width:100%;margin-bottom:12px;display:none;align-items:center;gap:7px}
+.page-footer{position:fixed;bottom:16px;font-size:12px;color:rgba(255,255,255,.3);z-index:1}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <a href="#" class="topbar-link">🌐 Tiếng Việt</a>
+  <a href="#" class="topbar-link">❓ Trợ giúp</a>
+</div>
+
+<div class="card">
+  <!-- LEFT -->
+  <div class="left">
+    <div class="left-logo">
+      <div class="left-logo-icon">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M12 2L2 7l10 5 10-5-10-5z" fill="white"/>
+  <path d="M2 12l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M2 17l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+      </div>
+      <span class="left-logo-name">FIAM</span>
+    </div>
+    <div class="left-badge">NỀN TẢNG</div>
+    <div class="left-title">Phân tích rủi ro<br>công nợ thông minh</div>
+    <div class="left-sub">Tự động chấm điểm rủi ro với AI</div>
+
+    <div class="robot-wrap">
+      <div class="fc fc1" style="left:-40px">🤖 AI Risk Scoring</div>
+      <div class="fc fc2">🔍 SHAP</div>
+      <div class="fc fc3">⚡ Spark</div>
+      <div class="fc fc4">📊 Dashboard</div>
+      <div class="robot">
+        <div class="r-head">
+          <div class="r-ant"></div>
+          <div class="r-ear l"></div>
+          <div class="r-ear r"></div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+            <div class="r-eyes"><div class="r-eye"></div><div class="r-eye"></div></div>
+            <div class="r-mouth"></div>
+          </div>
+        </div>
+        <div class="r-neck"></div>
+        <div class="r-body">
+          <div class="r-arm l"></div>
+          <div class="r-arm r"></div>
+          <div class="r-chest">
+            <div class="r-dot" style="background:#0bbf8a;box-shadow:0 0 8px #0bbf8a"></div>
+            <div class="r-dot" style="background:#34d399;box-shadow:0 0 8px #34d399"></div>
+            <div class="r-dot" style="background:#f59e0b;box-shadow:0 0 8px #f59e0b"></div>
+          </div>
+        </div>
+        <div class="r-legs"><div class="r-leg"></div><div class="r-leg"></div></div>
+      </div>
+      <div class="r-glow"></div>
+    </div>
+
+    <div class="left-pills">
+      <span class="left-pill">✓ Không nhập liệu thủ công</span>
+      <span class="left-pill">✓ Không sai sót</span>
+      <span class="left-pill">✓ Quản trị chủ động</span>
+    </div>
+  </div>
+
+  <!-- RIGHT -->
+  <div class="right">
+    <div class="right-logo">
+      <div class="right-logo-wrap">
+        <div class="right-logo-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M12 2L2 7l10 5 10-5-10-5z" fill="white"/>
+  <path d="M2 12l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M2 17l10 5 10-5" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+        </div>
+        <span class="right-logo-name">FIAM</span>
+      </div>
+      <div class="right-logo-sub">Financial Analytics Platform</div>
+    </div>
+
+    <div class="form-title">Đăng nhập</div>
+    <div class="err-box" id="errMsg"></div>
+
+    <div class="field">
+      <input type="text" id="loginUser" placeholder="Số điện thoại/email hoặc tên đăng nhập" autofocus>
+    </div>
+    <div class="field pass-wrap">
+      <input type="password" id="loginPass" placeholder="Mật khẩu">
+      <span class="pass-eye" onclick="togglePass()">👁</span>
+    </div>
+
+    <button class="btn-submit" onclick="doLogin()">Đăng nhập</button>
+
+    <div class="form-links">
+      <a href="#">Quên mật khẩu?</a>
+      <a href="/app/templates/register.html">Đăng ký</a>
+    </div>
+
+    <div class="divider"><hr><span>Hoặc đăng nhập với</span><hr></div>
+
+    <div class="social-row">
+      <div class="social-btn" onclick="loginWithGoogle()" title="Google">
+        <svg width="22" height="22" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
+      </div>
+      <div class="social-btn" title="Apple">
+        <svg width="22" height="22" viewBox="0 0 24 24"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.22.14-2.15 1.26-2.13 3.75.02 2.99 2.63 3.99 2.65 4zM13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></svg>
+      </div>
+      <div class="social-btn" title="Microsoft">
+        <svg width="22" height="22" viewBox="0 0 24 24"><path fill="#F25022" d="M1 1h10v10H1z"/><path fill="#00A4EF" d="M13 1h10v10H13z"/><path fill="#7FBA00" d="M1 13h10v10H1z"/><path fill="#FFB900" d="M13 13h10v10H13z"/></svg>
+      </div>
+    </div>
+
+    <div class="footer-note">Chưa có tài khoản? <a href="/app/templates/register.html">Đăng ký ngay</a></div>
+  </div>
+</div>
+
+<div class="page-footer">© 2025 FIAM · Financial Analytics Platform</div>
+
+<script>
+const GOOGLE_CLIENT_ID='767609839048-2mn85jb9ojb74u7i7ppo39qhp2kmqp5d.apps.googleusercontent.com';
+const REDIRECT_URI='http://127.0.0.1:5500/app/templates/login.html';
+
+function loginWithGoogle(){
+  const p=new URLSearchParams({client_id:GOOGLE_CLIENT_ID,redirect_uri:REDIRECT_URI,response_type:'token',scope:'openid email profile',prompt:'select_account'});
+  window.location.href='https://accounts.google.com/o/oauth2/v2/auth?'+p.toString();
+}
+
+async function handleGoogleCallback(){
+  const hash=window.location.hash.substring(1);
+  const p=new URLSearchParams(hash);
+  const token=p.get('access_token');
+  if(!token)return;
+  try{
+    const res=await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}});
+    const u=await res.json();
+    const q=new URLSearchParams({google_login:'1',email:u.email,name:u.name,picture:u.picture||''});
+    window.location.href='http://localhost:8501?'+q.toString();
+  }catch(e){console.error(e)}
+}
+
+function togglePass(){
+  const i=document.getElementById('loginPass');
+  const e=document.querySelector('.pass-eye');
+  i.type=i.type==='password'?'text':'password';
+  e.textContent=i.type==='password'?'👁':'🙈';
+}
+
+async function doLogin(){
+  const u = document.getElementById('loginUser').value.trim();
+  const p = document.getElementById('loginPass').value;
+  const err = document.getElementById('errMsg');
+
+  err.style.display = 'none';
+
+  if(!u || !p){
+    err.textContent = '⚠️ Vui lòng nhập đầy đủ thông tin!';
+    err.style.display = 'flex';
+    return;
+  }
+
+  try {
+    const formData = new URLSearchParams();
+    formData.append("username", u);
+    formData.append("password", p);
+
+    const res = await fetch("http://127.0.0.1:5000/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: formData
+    });
+
+    const data = await res.json();
+
+      if (data.ok) {
+      window.location.href = data.redirect_url;
+    } else {
+      err.textContent = "❌ " + (data.message || "Đăng nhập thất bại");
+      err.style.display = 'flex';
+    }
+
+  } catch(e){
+    err.textContent = "❌ Không kết nối được server login!";
+    err.style.display = 'flex';
+  }
+}
+
+document.addEventListener('keydown',e=>{if(e.key==='Enter')doLogin()});
+window.onload=handleGoogleCallback;
+</script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+*.egg
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual Environment
+.venv/
+venv/
+env/
+ENV/
+
+# Secrets - TUYỆT ĐỐI KHÔNG COMMIT
+.env
+.env.local
+.env.*.local
+*.env
+client_secret*.json
+client_secret*.json.json
+*credentials*.json
+*service-account*.json
+
+# Models
+*.pkl
+*.h5
+*.joblib
+
+# Data files
+*.parquet
+*.feather
+*.arrow
+*.crc
+_SUCCESS
+
+# Data folders
+data/raw/
+data/bronze/
+data/silver/
+data/gold/
+data/marts/
+data/modeling/
+data/landing/
+data/export/
+
+# Data theo company
+app/data/companies/*/raw/
+app/data/companies/*/bronze/
+app/data/companies/*/silver/
+app/data/companies/*/gold/
+app/data/companies/*/marts/
+app/data/companies/*/modeling/
+app/data/companies/*/landing/
+
+# Excel/CSV preview
+csv_preview/
+excel_preview/
+
+# Backup folder
+app_backup_before_refactor/
+
+# Streamlit
+.streamlit/secrets.toml
+.streamlit/cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# MLflow
+mlruns/
+mlartifacts/
+
+# Reports tự sinh
+reports/output/
+reports/temp/
