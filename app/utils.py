@@ -1,9 +1,9 @@
 import pandas as pd
 import streamlit as st
-from app.company_paths import get_company_path
+from company_paths import get_company_path
 
 
-company_id = "company_1_phuong_bac"
+company_id = 1
 
 DASHBOARD_PATH = get_company_path(company_id, "marts/risk_dashboard_table.csv")
 SHAP_GLOBAL_PATH = get_company_path(company_id, "gold/shap_global.csv")
