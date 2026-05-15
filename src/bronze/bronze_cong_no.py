@@ -1,18 +1,24 @@
 """
-Bronze layer cho bảng công nợ phải thu theo tuổi nợ.
+Bronze layer cho bảng công nợ phải thu.
 Phiên bản PANDAS-ONLY do Python 3.13 chưa tương thích PySpark khi write.
 
-[FIX v2] Cải thiện filter:
-- Loại dòng "Cộng nhóm: <<Khác>>" (dòng tổng cộng, 59 tỷ giả)
-- TÁCH RIÊNG: KH (khách hàng) vs NCC (nhà cung cấp)
-- Loại text rác từ phần header lặp
-- Chỉ giữ customer_code có format đúng (KH/CN + số)
-
-[FIX v3] Multi-tenant support:
-- Thêm --company-id để đọc/ghi theo tenant path
-- COLUMN_MAP bỏ hardcode tên công ty: cột đầu tiên rename theo df.columns[0] tại runtime
+[FIX v2] Cải thiện filter: loại dòng "Cộng nhóm: <<Khác>>", TÁCH RIÊNG KH vs NCC,
+         loại text rác, chỉ giữ customer_code format đúng (KH/CN + số).
+[FIX v3] Multi-tenant support: --company-id, COLUMN_MAP bỏ hardcode tên công ty.
+[FIX v4] Dual-schema support:
+- _detect_format()  : nhận diện tự động "tuoi_no" vs "chitiet" từ column names / cell values.
+- _parse_tuoi_no()  : refactor logic tuổi nợ vào function riêng — logic không đổi.
+- _parse_chitiet()  : parser mới cho "Chi tiết công nợ phải thu khách hàng":
+    • customer_name  : ffill theo boundary của mỗi block khách hàng.
+    • total_debt     : ưu tiên dòng "Số dư cuối kỳ", fallback running balance cuối, fallback 0.
+    • customer_code  : stable MD5 hash (file không có mã KH format chuẩn KH/NCC).
+    • entity_type    : "customer" cố định (phải thu không chứa NCC).
+    • aging buckets  : 0.0 — gold_aging_features không dùng các cột này.
+- _normalize_output(): đảm bảo output schema giống nhau từ cả 2 parser.
+- snapshot_date     : thống nhất pd.Timestamp.today().normalize() cho cả 2 format.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -24,7 +30,8 @@ import pandas as pd
 LEGACY_RAW_PATH = "data/raw/phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet"
 LEGACY_OUT_DIR = "data/bronze/bronze_cong_no"
 
-# Cột đầu tiên trong MISA export là tên công ty — khác nhau mỗi tenant, xử lý tại runtime
+# ─── Tuoi_no (aging pivot) constants ─────────────────────────────────────────
+# Cột đầu tiên là tên công ty (khác nhau mỗi tenant) — rename theo position tại runtime.
 COLUMN_MAP = {
     "Unnamed: 1": "customer_name",
     "Unnamed: 3": "address",
@@ -44,6 +51,44 @@ COLUMN_MAP = {
     "Unnamed: 20": "overdue_total",
 }
 
+NUMERIC_COLS = [
+    "total_debt", "no_due_date_debt",
+    "before_due_0_30", "before_due_31_60", "before_due_61_90",
+    "before_due_91_120", "before_due_over_120", "before_due_total",
+    "overdue_1_30", "overdue_31_60", "overdue_61_90",
+    "overdue_91_120", "overdue_over_120", "overdue_total",
+]
+
+VALID_CODE_PATTERN = re.compile(r"^(KH|NCC|CN)\d+$", re.IGNORECASE)
+
+# ─── Shared output schema ─────────────────────────────────────────────────────
+OUTPUT_COLS = [
+    "customer_code", "customer_name", "customer_name_std", "address",
+    "entity_type", "snapshot_date",
+    "total_debt", "no_due_date_debt",
+    "before_due_0_30", "before_due_31_60", "before_due_61_90",
+    "before_due_91_120", "before_due_over_120", "before_due_total",
+    "overdue_1_30", "overdue_31_60", "overdue_61_90",
+    "overdue_91_120", "overdue_over_120", "overdue_total",
+]
+
+# ─── Chi tiết constants ───────────────────────────────────────────────────────
+_CHITIET_LABEL_MAP: dict[str, str] = {
+    "Tên khách hàng": "customer_name",
+    "Ngày hạch toán": "ngay_hach_toan",
+    "Ngày chứng từ":  "ngay_chung_tu",
+    "Số chứng từ":    "so_chung_tu",
+    "Ngày hóa đơn":   "ngay_hoa_don",
+    "Số hóa đơn":     "so_hoa_don",
+    "Diễn giải":      "dien_giai",
+    "TK công nợ":     "tk_cong_no",
+    "TK đối ứng":     "tk_doi_ung",
+}
+
+_SUMMARY_RE = re.compile(r"^(CỘNG|TỔNG\s*CỘNG)$", re.IGNORECASE)
+
+
+# ─── Path resolution ──────────────────────────────────────────────────────────
 
 def _resolve_paths(company_id: str | None) -> tuple[str, str]:
     if not company_id:
@@ -65,53 +110,122 @@ def _resolve_paths(company_id: str | None) -> tuple[str, str]:
             str(base / "bronze" / "bronze_cong_no"),
         )
 
-NUMERIC_COLS = [
-    "total_debt", "no_due_date_debt",
-    "before_due_0_30", "before_due_31_60", "before_due_61_90",
-    "before_due_91_120", "before_due_over_120", "before_due_total",
-    "overdue_1_30", "overdue_31_60", "overdue_61_90",
-    "overdue_91_120", "overdue_over_120", "overdue_total",
-]
 
-# Pattern cho mã hợp lệ: KH + 5-6 số, hoặc NCC + số, hoặc CN + số
-VALID_CODE_PATTERN = re.compile(r"^(KH|NCC|CN)\d+$", re.IGNORECASE)
+# ─── Format detection ─────────────────────────────────────────────────────────
+
+def _detect_format(df: pd.DataFrame) -> str:
+    """Return 'tuoi_no' or 'chitiet'.
+
+    Checks column names first (when excel_to_raw skiprows landed on the header row),
+    then scans the first 10 cell rows (when skiprows=0 was used).
+    """
+    if any("Tên khách hàng" in str(c) for c in df.columns):
+        return "chitiet"
+    for val in df.iloc[:min(10, len(df))].values.flatten():
+        if "Tên khách hàng" in str(val):
+            return "chitiet"
+    return "tuoi_no"
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Bronze layer: cong_no")
-    parser.add_argument("--company-id", default=None, help="Tenant company ID")
-    args = parser.parse_args()
-    company_id = (args.company_id or "").strip() or None
+def _find_header_row(df: pd.DataFrame) -> int | None:
+    """Scan row values for 'Tên khách hàng'. Returns row index or None."""
+    for i in range(min(15, len(df))):
+        for val in df.iloc[i]:
+            if "Tên khách hàng" in str(val):
+                return i
+    return None
 
-    raw_path, out_dir = _resolve_paths(company_id)
-    out_path = os.path.join(out_dir, "part-00000.snappy.parquet")
-    success_flag = os.path.join(out_dir, "_SUCCESS")
 
-    if company_id:
-        print(f"[bronze_cong_no] company_id={company_id}")
-    else:
-        print("[bronze_cong_no] No company_id — using legacy global paths")
-    print(f"[bronze_cong_no] raw={raw_path}")
-    print(f"[bronze_cong_no] out={out_dir}")
+# ─── Chi tiết header flattening ───────────────────────────────────────────────
 
-    if not Path(raw_path).exists():
-        print(
-            f"ERROR: phan_tich_cong_no...parquet không tồn tại: {raw_path}\n"
-            f"Hãy upload file và chạy excel_to_raw.py --company-id {company_id or ''} trước.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+def _build_columns(header_vals: list, subheader_vals: list) -> list[str]:
+    """Flatten 2-row MISA header into single-level column names.
 
-    print(f"[INFO] Reading {raw_path}")
-    df = pd.read_parquet(raw_path)
+    Main row:  [..., "Phát sinh", NaN,  "Số dư", NaN ]
+    Sub row:   [..., "Nợ",        "Có", "Nợ",    "Có"]
+    Output:    [..., phat_sinh_no, phat_sinh_co, so_du_no, so_du_co]
+    """
+    def _clean(v) -> str:
+        s = str(v).strip()
+        if s in ("nan", "<NA>", "None", "") or re.match(r"^Unnamed:\s*\d+$", s):
+            return ""
+        return s
 
+    cols: list[str] = []
+    last_parent = ""
+    for i, (h, s) in enumerate(zip(header_vals, subheader_vals)):
+        h_str = _clean(h)
+        s_str = _clean(s)
+
+        if h_str:
+            last_parent = h_str
+
+        if s_str in ("Nợ", "Có"):
+            if "Phát sinh" in last_parent:
+                cols.append("phat_sinh_no" if s_str == "Nợ" else "phat_sinh_co")
+            elif "Số dư" in last_parent:
+                cols.append("so_du_no" if s_str == "Nợ" else "so_du_co")
+            else:
+                safe = re.sub(r"\s+", "_", last_parent.lower())
+                cols.append(f"{safe}_{'no' if s_str == 'Nợ' else 'co'}")
+        else:
+            renamed = _CHITIET_LABEL_MAP.get(h_str)
+            if renamed:
+                cols.append(renamed)
+            elif h_str:
+                cols.append(re.sub(r"\s+", "_", h_str.lower()))
+            else:
+                cols.append(f"_col{i}")
+
+    return cols
+
+
+# ─── Chi tiết helpers ─────────────────────────────────────────────────────────
+
+def _is_summary_name(name: str) -> bool:
+    s = name.strip().upper()
+    return not s or bool(_SUMMARY_RE.match(s)) or s.startswith("CỘNG")
+
+
+def _extract_total_debt(group: pd.DataFrame) -> float:
+    """Extract closing balance (total_debt) for one customer group.
+
+    Priority:
+      1. Row where dien_giai contains 'Số dư cuối kỳ' → so_du_no value.
+      2. Last non-null so_du_no (running balance).
+      3. 0.0
+    """
+    if "dien_giai" in group.columns and "so_du_no" in group.columns:
+        closing = group[
+            group["dien_giai"].str.contains("Số dư cuối kỳ", case=False, na=False)
+        ]
+        if not closing.empty:
+            val = pd.to_numeric(closing["so_du_no"].iloc[-1], errors="coerce")
+            if pd.notna(val):
+                return float(val)
+
+    if "so_du_no" in group.columns:
+        so_du = pd.to_numeric(group["so_du_no"], errors="coerce").dropna()
+        if not so_du.empty:
+            return float(so_du.iloc[-1])
+
+    return 0.0
+
+
+# ─── Parsers ──────────────────────────────────────────────────────────────────
+
+def _parse_tuoi_no(df: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFrame:
+    """Parse MISA aging pivot (tuổi nợ) format.
+
+    Logic is identical to the original main() implementation — refactored to a
+    standalone function to allow format dispatch. No behavioral changes except
+    snapshot_date now uses today() instead of hardcoded 2025-12-31.
+    """
     df = df.iloc[9:].reset_index(drop=True)
-    # Cột đầu tiên là tên công ty (khác nhau mỗi tenant) — rename theo position
     df = df.rename(columns={df.columns[0]: "customer_code"})
     df = df.rename(columns=COLUMN_MAP)
     df = df[["customer_code"] + list(COLUMN_MAP.values())]
 
-    # Filter ban đầu
     df = df[df["customer_code"].notna()].copy()
     df["customer_code"] = df["customer_code"].astype(str).str.strip()
     df = df[df["customer_code"] != ""]
@@ -119,19 +233,16 @@ def main():
     n_before = len(df)
     print(f"[INFO] Rows after basic filter: {n_before}")
 
-    # ==== FILTER NGHIÊM NGẶT: Chỉ giữ mã có format đúng ====
     valid_mask = df["customer_code"].apply(lambda x: bool(VALID_CODE_PATTERN.match(x)))
     n_invalid = (~valid_mask).sum()
     print(f"[INFO] Loại {n_invalid} dòng có mã không hợp lệ:")
     print(df.loc[~valid_mask, "customer_code"].head(15).tolist())
     df = df[valid_mask].copy()
 
-    # ==== TÁCH LOẠI: KH vs NCC ====
     df["entity_type"] = df["customer_code"].apply(
         lambda x: "customer" if x.upper().startswith("KH") else "supplier"
     )
 
-    # Cast numeric
     for col in NUMERIC_COLS:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0).astype("float64")
 
@@ -147,17 +258,178 @@ def main():
     df = df[df["customer_name_std"] != ""]
     df = df[df["customer_name_std"] != "NAN"]
 
-    df["snapshot_date"] = pd.Timestamp("2025-12-31").date()
+    df["snapshot_date"] = snapshot_date.date()
+    return df
 
-    df = df[[
-        "customer_code", "customer_name", "customer_name_std", "address",
-        "entity_type", "snapshot_date",
-        "total_debt", "no_due_date_debt",
+
+def _parse_chitiet(df_raw: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFrame:
+    """Parse MISA 'Chi tiết công nợ phải thu khách hàng' format.
+
+    Handles two variants depending on which skiprows was used in excel_to_raw:
+      - 'Tên khách hàng' in column names → sub-header is row 0, data from row 1.
+      - 'Tên khách hàng' in row values   → locate header row dynamically.
+    """
+    # ── 1. Locate main header and sub-header ──────────────────────────────
+    if any("Tên khách hàng" in str(c) for c in df_raw.columns):
+        header_vals = list(df_raw.columns)
+        subheader_vals = df_raw.iloc[0].tolist() if len(df_raw) > 0 else [""] * len(header_vals)
+        data = df_raw.iloc[1:].reset_index(drop=True)
+    else:
+        hdr_idx = _find_header_row(df_raw)
+        if hdr_idx is None:
+            raise ValueError(
+                "Không tìm thấy dòng 'Tên khách hàng' trong file chi tiết công nợ."
+            )
+        header_vals = df_raw.iloc[hdr_idx].tolist()
+        subheader_vals = (
+            df_raw.iloc[hdr_idx + 1].tolist()
+            if hdr_idx + 1 < len(df_raw) else [""] * len(header_vals)
+        )
+        data = df_raw.iloc[hdr_idx + 2:].reset_index(drop=True)
+
+    # ── 2. Flatten 2-level header → single-level columns ─────────────────
+    data = data.copy()
+    data.columns = _build_columns(header_vals, subheader_vals)
+    data = data.dropna(how="all").reset_index(drop=True)
+
+    if "customer_name" not in data.columns:
+        raise ValueError(
+            "Không build được cột 'customer_name'. "
+            f"Columns detected: {list(data.columns)}"
+        )
+
+    # ── 3. Normalize and forward-fill customer_name ───────────────────────
+    data["customer_name"] = (
+        data["customer_name"]
+        .astype(str)
+        .str.strip()
+        .replace({"nan": "", "<NA>": "", "None": ""})
+    )
+    # Propagate only real (non-empty, non-summary) names downward.
+    # This correctly handles MISA exports where the customer name also
+    # appears on the "Số dư cuối kỳ" closing row — those repetitions must
+    # NOT create a new group; they are part of the same customer block.
+    _mask_real = data["customer_name"].apply(
+        lambda x: bool(x) and not _is_summary_name(x)
+    )
+    data["customer_name"] = data["customer_name"].where(_mask_real, other=None)
+    data["customer_name"] = data["customer_name"].ffill().fillna("")
+
+    # ── 4. Drop rows with no assigned customer and all summary rows ───────
+    data = data[data["customer_name"].str.strip().ne("")].copy()
+    data = data[~data["customer_name"].apply(_is_summary_name)].copy()
+
+    # ── 5. Build stable grouping key from normalised name ─────────────────
+    data["_cust_std"] = (
+        data["customer_name"]
+        .str.replace(r"\s+", " ", regex=True)
+        .str.strip()
+        .str.upper()
+    )
+
+    # ── 6. Normalize dien_giai for "Số dư cuối kỳ" matching ──────────────
+    if "dien_giai" in data.columns:
+        data["dien_giai"] = data["dien_giai"].astype(str)
+
+    # ── 7. Extract total_debt — group by customer_name_std ────────────────
+    # Grouping on _cust_std (a name key, not a position counter) ensures all
+    # rows for the same customer — including the closing balance row — belong
+    # to one group, regardless of how many times the name appears in the file.
+    debt_by_cust: dict[str, float] = {}
+    for cust_std, group in data.groupby("_cust_std"):
+        debt_by_cust[str(cust_std)] = _extract_total_debt(group)
+
+    # ── 8. Deduplicate: exactly one row per unique customer_name_std ──────
+    df_out = (
+        data.drop_duplicates(subset=["_cust_std"])
+        [["customer_name", "_cust_std"]]
+        .copy()
+        .reset_index(drop=True)
+    )
+    df_out["total_debt"] = df_out["_cust_std"].map(debt_by_cust).fillna(0.0)
+
+    print(f"[INFO] Chi tiết: {len(df_out)} customers extracted")
+    print(f"[INFO] Total debt sum: {df_out['total_debt'].sum():,.0f}")
+
+    # ── 7. Derive remaining output columns ────────────────────────────────
+    def _make_code(name: str) -> str:
+        h = hashlib.md5(name.strip().upper().encode("utf-8")).hexdigest()[:8].upper()
+        return f"KH_{h}"
+
+    df_out["customer_code"] = df_out["customer_name"].apply(_make_code)
+    df_out["entity_type"] = "customer"  # phải thu = receivables → always customer
+    df_out["snapshot_date"] = snapshot_date.date()
+    df_out["customer_name_std"] = df_out["_cust_std"]
+    df_out = df_out.drop(columns=["_cust_std"])
+    df_out["address"] = ""
+
+    # Aging buckets are unavailable in chi tiết format.
+    # gold_aging_features does not use them, so 0.0 is safe.
+    for col in [
+        "no_due_date_debt",
         "before_due_0_30", "before_due_31_60", "before_due_61_90",
         "before_due_91_120", "before_due_over_120", "before_due_total",
         "overdue_1_30", "overdue_31_60", "overdue_61_90",
         "overdue_91_120", "overdue_over_120", "overdue_total",
-    ]]
+    ]:
+        df_out[col] = 0.0
+
+    return df_out
+
+
+# ─── Schema normalizer ────────────────────────────────────────────────────────
+
+def _normalize_output(df: pd.DataFrame) -> pd.DataFrame:
+    """Enforce OUTPUT_COLS schema. Missing columns filled with '' or 0.0."""
+    _str_cols = {"customer_code", "customer_name", "customer_name_std", "address", "entity_type"}
+    for col in OUTPUT_COLS:
+        if col not in df.columns:
+            df[col] = "" if col in _str_cols else 0.0
+    return df[OUTPUT_COLS].copy()
+
+
+# ─── Entry point ──────────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(description="Bronze layer: cong_no")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    raw_path, out_dir = _resolve_paths(company_id)
+    out_path = os.path.join(out_dir, "part-00000.snappy.parquet")
+    success_flag = os.path.join(out_dir, "_SUCCESS")
+
+    snapshot_date = pd.Timestamp.today().normalize()
+
+    if company_id:
+        print(f"[bronze_cong_no] company_id={company_id}")
+    else:
+        print("[bronze_cong_no] No company_id — using legacy global paths")
+    print(f"[bronze_cong_no] raw={raw_path}")
+    print(f"[bronze_cong_no] out={out_dir}")
+    print(f"[bronze_cong_no] snapshot={snapshot_date.date()}")
+
+    if not Path(raw_path).exists():
+        print(
+            f"ERROR: phan_tich_cong_no...parquet không tồn tại: {raw_path}\n"
+            f"Hãy upload file và chạy excel_to_raw.py --company-id {company_id or ''} trước.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    print(f"[INFO] Reading {raw_path}")
+    df_raw = pd.read_parquet(raw_path)
+
+    fmt = _detect_format(df_raw)
+    print(f"[INFO] Detected format: {fmt}")
+
+    if fmt == "tuoi_no":
+        df = _parse_tuoi_no(df_raw, snapshot_date)
+    else:
+        df = _parse_chitiet(df_raw, snapshot_date)
+
+    df = _normalize_output(df)
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
@@ -165,7 +437,7 @@ def main():
     df.to_parquet(out_path, engine="pyarrow", compression="snappy", index=False)
     open(success_flag, "w").close()
 
-    # ==== Báo cáo phân loại ====
+    # ── Report ────────────────────────────────────────────────────────────
     print()
     print("=" * 60)
     print(f"[OK] Saved to {out_dir}")
@@ -185,9 +457,10 @@ def main():
     customers = df[df["entity_type"] == "customer"]
     print(f"Số KH: {len(customers)}")
     print(f"Tổng nợ KH: {customers['total_debt'].sum():,.0f} VND")
-    print(f"Tổng overdue KH: {customers['overdue_total'].sum():,.0f} VND")
-    print(f"Tổng before_due KH: {customers['before_due_total'].sum():,.0f} VND")
-    print(f"Tổng no_due_date KH: {customers['no_due_date_debt'].sum():,.0f} VND")
+    if fmt == "tuoi_no":
+        print(f"Tổng overdue KH: {customers['overdue_total'].sum():,.0f} VND")
+        print(f"Tổng before_due KH: {customers['before_due_total'].sum():,.0f} VND")
+        print(f"Tổng no_due_date KH: {customers['no_due_date_debt'].sum():,.0f} VND")
 
     print()
     print("TOP 5 KH NỢ CAO NHẤT")
