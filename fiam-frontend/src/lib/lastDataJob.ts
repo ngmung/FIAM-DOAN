@@ -28,6 +28,7 @@ export function categoryToLabel(category: string): string {
     sales: "Bán hàng & Doanh thu",
     payment: "Thu tiền & Công nợ",
     master: "Danh mục khách hàng",
+    aging: "Công nợ",
   }
   return m[category] ?? category
 }

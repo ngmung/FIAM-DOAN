@@ -14,7 +14,10 @@ FILE_CONFIGS = {
     "Thu_tien_gui.xlsx": {"output": "thu_tien_gui.parquet", "skiprows": 2},
     "Thu_tien_mat.xlsx": {"output": "thu_tien_mat.parquet", "skiprows": 2},
     "Danh_sach_khach_hang.xlsx": {"output": "khach_hang.parquet", "skiprows": 2},
-    # tạm thời bỏ file công nợ khỏi pipeline chính
+    "Cong_no_tuoi_no.xlsx": {
+        "output": "phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet",
+        "skiprows": 2,
+    },
 }
 
 # ─── Schema validation ────────────────────────────────────────────────────────

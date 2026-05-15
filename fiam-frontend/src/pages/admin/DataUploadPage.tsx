@@ -47,7 +47,7 @@ import { categoryToLabel, makeJobId, saveLastDataJob } from "@/lib/lastDataJob"
 import type { LastDataJobMode } from "@/lib/lastDataJob"
 import type { AxiosError } from "axios"
 
-type DataCategory = "sales" | "payment" | "master"
+type DataCategory = "sales" | "payment" | "master" | "aging"
 
 const STEPS = [
   "Tải lên dữ liệu",
@@ -82,6 +82,12 @@ const CATEGORY_META: {
     hint: "Excel, CSV · Mã KH, tên, nhóm phân khúc.",
     icon: Users,
   },
+  {
+    id: "aging",
+    label: "Công nợ",
+    hint: "Excel · Phân tích công nợ theo tuổi nợ hoặc Chi tiết công nợ phải thu khách hàng từ MISA.",
+    icon: FileSpreadsheet,
+  },
 ]
 
 const TEMPLATE_HEADERS: Record<DataCategory, string[]> = {
@@ -107,6 +113,14 @@ const TEMPLATE_HEADERS: Record<DataCategory, string[]> = {
     "Segment",
     "Phone",
     "Tax Code",
+  ],
+  aging: [
+    "Mã khách hàng",
+    "Tên khách hàng",
+    "Nợ đầu kỳ",
+    "Phát sinh Nợ",
+    "Phát sinh Có",
+    "Dư cuối kỳ",
   ],
 }
 
@@ -721,7 +735,7 @@ export function DataUploadPage() {
           <div className="lg:col-span-8 space-y-4">
             <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-4 sm:p-5">
               <h2 className="text-sm font-bold text-gray-900">Chọn loại dữ liệu</h2>
-              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-4">
                 {CATEGORY_META.map((c) => {
                   const Icon = c.icon
                   const sel = category === c.id

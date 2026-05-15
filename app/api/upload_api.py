@@ -31,13 +31,14 @@ data_bp = Blueprint("data", __name__, url_prefix="/api/data")
 
 ALLOWED_EXT = {".csv", ".xlsx", ".xls"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-CATEGORY_FOLDER = frozenset({"sales", "payment", "master"})
+CATEGORY_FOLDER = frozenset({"sales", "payment", "master", "aging"})
 JOB_STATUSES = frozenset({"queued", "running", "success", "failed"})
 
 SYNC_LANDING_NAMES = {
     "sales": ["Ban_hang.xlsx"],
     "payment": ["Thu_tien_gui.xlsx", "Thu_tien_mat.xlsx"],
     "master": ["Danh_sach_khach_hang.xlsx"],
+    "aging": ["Cong_no_tuoi_no.xlsx"],
 }
 
 MART_OUTPUT_COLS = [
@@ -219,8 +220,18 @@ def _sync_uploads_to_landing(company_id) -> dict:
                 and "tuoi_no" not in _norm_name(f)
             ]
             return pool[0] if pool else files[0]
+        if tn == "cong_no_tuoi_no.xlsx":
+            pool = [
+                f for f in files
+                if any(k in _norm_name(f) for k in ("cong_no", "tuoi_no", "phan_tich", "chi_tiet"))
+            ]
+            return pool[0] if pool else files[0]
         if tn == "thu_tien_mat.xlsx":
-            pool = [f for f in files if "thu_tien_mat" in _norm_name(f)]
+            pool = [
+                f for f in files
+                if "thu_tien_mat" in _norm_name(f)
+                and not any(k in _norm_name(f) for k in ("cong_no", "tuoi_no", "phan_tich", "chi_tiet"))
+            ]
             return pool[0] if pool else files[0]
         if tn == "danh_sach_khach_hang.xlsx":
             pool = [f for f in files if "danh_sach_khach_hang" in _norm_name(f)]
@@ -319,7 +330,7 @@ def upload_files():
 
     cat = _safe_category(request.form.get("category", ""))
     if not cat:
-        return jsonify({"ok": False, "message": "category phải là sales | payment | master"}), 400
+        return jsonify({"ok": False, "message": "category phải là sales | payment | master | aging"}), 400
 
     apply_mart = request.form.get("apply_mart", "").lower() in ("1", "true", "yes")
     uploads = request.files.getlist("files")
