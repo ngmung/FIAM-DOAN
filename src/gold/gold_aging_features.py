@@ -4,12 +4,12 @@ Phiên bản PANDAS-ONLY do Python 3.13 chưa tương thích PySpark khi write.
 
 Tính các features về tuổi nợ và hành vi thanh toán để bổ sung cho ML model.
 
-Nguồn input:
-- data/bronze/bronze_cong_no   (snapshot công nợ 31/12/2025, tổng dư nợ chính thức)
-- data/bronze/bronze_thu_tien  (lịch sử thanh toán, để tính days_since_last_payment)
-- data/bronze/bronze_ban_hang  (lịch sử bán hàng, để tính revenue trung bình)
+Nguồn input (per-tenant khi dùng --company-id):
+- bronze_cong_no   (snapshot công nợ chính thức từ kế toán)
+- bronze_thu_tien  (lịch sử thanh toán, để tính days_since_last_payment)
+- bronze_ban_hang  (lịch sử bán hàng, để tính revenue trung bình)
 
-Output: data/gold/gold_aging_features
+Output: gold_aging_features
 Schema:
 - customer_code, customer_name, customer_name_std, snapshot_date
 - aging_total_debt              (số dư nợ chính thức từ kế toán)
@@ -20,33 +20,92 @@ Schema:
 - aging_risk_score              (0-1, weighted combine)
 - aging_risk_band               (LOW / MEDIUM / HIGH)
 """
+import argparse
 import os
 import shutil
-import pandas as pd
+import sys
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 
-CONG_NO_PATH = "data/bronze/bronze_cong_no"
-THU_TIEN_PATH = "data/bronze/bronze_thu_tien"
-BAN_HANG_PATH = "data/bronze/bronze_ban_hang"
+LEGACY_CONG_NO_PATH = "data/bronze/bronze_cong_no"
+LEGACY_THU_TIEN_PATH = "data/bronze/bronze_thu_tien"
+LEGACY_BAN_HANG_PATH = "data/bronze/bronze_ban_hang"
+LEGACY_OUT_DIR = "data/gold/gold_aging_features"
 
-OUT_DIR = "data/gold/gold_aging_features"
-OUT_PATH = os.path.join(OUT_DIR, "part-00000.snappy.parquet")
-SUCCESS_FLAG = os.path.join(OUT_DIR, "_SUCCESS")
 
-# Snapshot date: ngày kết sổ công nợ
-SNAPSHOT_DATE = pd.Timestamp("2025-12-31")
+def _resolve_paths(company_id: str | None) -> tuple[str, str, str, str]:
+    if not company_id:
+        return LEGACY_CONG_NO_PATH, LEGACY_THU_TIEN_PATH, LEGACY_BAN_HANG_PATH, LEGACY_OUT_DIR
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_bronze_dir, get_gold_dir
+        bronze = get_bronze_dir(company_id)
+        return (
+            str(bronze / "bronze_cong_no"),
+            str(bronze / "bronze_thu_tien"),
+            str(bronze / "bronze_ban_hang"),
+            str(get_gold_dir(company_id) / "gold_aging_features"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        base = _root / "data" / "companies" / company_id
+        return (
+            str(base / "bronze" / "bronze_cong_no"),
+            str(base / "bronze" / "bronze_thu_tien"),
+            str(base / "bronze" / "bronze_ban_hang"),
+            str(base / "gold" / "gold_aging_features"),
+        )
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Gold layer: aging features")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    cong_no_path, thu_tien_path, ban_hang_path, out_dir = _resolve_paths(company_id)
+    out_path = os.path.join(out_dir, "part-00000.snappy.parquet")
+    success_flag = os.path.join(out_dir, "_SUCCESS")
+
+    # Snapshot date: ngày chạy script — dùng để tính days_since_last_payment/invoice
+    snapshot_date = pd.Timestamp.today().normalize()
+
+    if company_id:
+        print(f"[gold_aging_features] company_id={company_id}")
+    else:
+        print("[gold_aging_features] No company_id — using legacy global paths")
+    print(f"[gold_aging_features] cong_no ={cong_no_path}")
+    print(f"[gold_aging_features] thu_tien={thu_tien_path}")
+    print(f"[gold_aging_features] ban_hang={ban_hang_path}")
+    print(f"[gold_aging_features] out     ={out_dir}")
+    print(f"[gold_aging_features] snapshot={snapshot_date.date()}")
+
+    for path, label, prereq in [
+        (cong_no_path,  "bronze_cong_no",  "bronze_cong_no.py"),
+        (thu_tien_path, "bronze_thu_tien", "bronze_thu_tien.py"),
+        (ban_hang_path, "bronze_ban_hang", "bronze_ban_hang.py"),
+    ]:
+        if not Path(path).exists():
+            print(
+                f"ERROR: {label} không tồn tại: {path}\n"
+                f"Hãy chạy {prereq} --company-id {company_id or ''} trước.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
     print("=" * 60)
     print("GOLD: AGING FEATURES")
     print("=" * 60)
 
     # ===== 1) Đọc 3 nguồn =====
     print("\n[1] Reading bronze tables...")
-    cong_no = pd.read_parquet(CONG_NO_PATH)
-    thu_tien = pd.read_parquet(THU_TIEN_PATH)
-    ban_hang = pd.read_parquet(BAN_HANG_PATH)
+    cong_no = pd.read_parquet(cong_no_path)
+    thu_tien = pd.read_parquet(thu_tien_path)
+    ban_hang = pd.read_parquet(ban_hang_path)
 
     # Chỉ lấy customer (loại supplier)
     cong_no = cong_no[cong_no["entity_type"] == "customer"].copy()
@@ -66,7 +125,7 @@ def main():
 
     # Days since last payment
     payment_agg["aging_days_since_last_payment"] = (
-        SNAPSHOT_DATE - payment_agg["last_payment_date"]
+        snapshot_date - payment_agg["last_payment_date"]
     ).dt.days
 
     # ===== 3) Tính features từ ban_hang =====
@@ -82,7 +141,7 @@ def main():
     ).reset_index()
 
     sales_agg["aging_days_since_last_invoice"] = (
-        SNAPSHOT_DATE - sales_agg["last_invoice_date"]
+        snapshot_date - sales_agg["last_invoice_date"]
     ).dt.days
 
     # Doanh thu trung bình tháng (chỉ tính những tháng có hoạt động)
@@ -183,16 +242,16 @@ def main():
     ]].sort_values("aging_risk_score", ascending=False).reset_index(drop=True)
 
     # ===== 9) Save =====
-    if os.path.exists(OUT_DIR):
-        shutil.rmtree(OUT_DIR)
-    os.makedirs(OUT_DIR, exist_ok=True)
-    df.to_parquet(OUT_PATH, engine="pyarrow", compression="snappy", index=False)
-    open(SUCCESS_FLAG, "w").close()
+    if os.path.exists(out_dir):
+        shutil.rmtree(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    df.to_parquet(out_path, engine="pyarrow", compression="snappy", index=False)
+    open(success_flag, "w").close()
 
     # ===== 10) Báo cáo =====
     print()
     print("=" * 60)
-    print(f"[OK] Saved to {OUT_DIR}")
+    print(f"[OK] Saved to {out_dir}")
     print(f"[OK] Total rows: {len(df)}")
     print()
     print("PHÂN BỐ RISK BAND")
