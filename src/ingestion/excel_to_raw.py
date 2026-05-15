@@ -17,6 +17,106 @@ FILE_CONFIGS = {
     # tạm thời bỏ file công nợ khỏi pipeline chính
 }
 
+# ─── Schema validation ────────────────────────────────────────────────────────
+# Maps logical_name (= output without .parquet) → list of acceptable column sets.
+# A file passes if actual columns are a SUPERSET of AT LEAST ONE set in the list.
+REQUIRED_SIGNATURES: dict[str, list[frozenset]] = {
+    "ban_hang": [
+        frozenset({"Ngày hạch toán", "Số chứng từ", "Tổng tiền thanh toán"}),  # Schema A — Sales Journal
+        frozenset({"Ngày hóa đơn", "Giá trị hóa đơn"}),                        # Schema B — Invoice List
+    ],
+    "thu_tien_gui": [
+        frozenset({"Đối tượng", "Ngày hạch toán", "Số chứng từ", "Số tiền"}),
+    ],
+    "thu_tien_mat": [
+        frozenset({"Đối tượng", "Ngày hạch toán", "Số chứng từ", "Số tiền"}),
+    ],
+    "khach_hang": [
+        frozenset({"Mã khách hàng", "Tên khách hàng"}),
+    ],
+    "hoa_don": [
+        frozenset({"Ngày hóa đơn", "Số hóa đơn", "Khách hàng", "Giá trị hóa đơn"}),
+    ],
+}
+
+_ACTION_HINTS: dict[str, str] = {
+    "ban_hang": (
+        "Hãy upload file Bán hàng (Sổ bán hàng hoặc Danh sách hóa đơn điện tử) "
+        "xuất từ MISA > Bán hàng > Sổ bán hàng."
+    ),
+    "thu_tien_gui": (
+        "Hãy upload đúng file Phiếu thu chuyển khoản xuất từ MISA > Quỹ > Phiếu thu."
+    ),
+    "thu_tien_mat": (
+        "Hãy upload đúng file Phiếu thu tiền mặt xuất từ MISA > Quỹ > Phiếu thu."
+    ),
+    "khach_hang": (
+        "Hãy upload file Danh sách khách hàng xuất từ MISA > Danh mục > Khách hàng."
+    ),
+    "hoa_don": (
+        "Hãy upload file Hóa đơn điện tử (báo cáo hóa đơn) xuất từ MISA > Hóa đơn."
+    ),
+}
+
+
+def _validate_schema_signature(df: pd.DataFrame, excel_name: str, logical_name: str) -> str | None:
+    """Check df columns against REQUIRED_SIGNATURES for logical_name.
+
+    Returns None if validation passes (or no signature defined for this file type).
+    Returns a human-readable error string if validation fails — caller should
+    print to stderr and sys.exit(1).
+    """
+    sigs = REQUIRED_SIGNATURES.get(logical_name)
+    if sigs is None:
+        return None  # no rule defined → pass through
+
+    actual_cols = set(df.columns)
+
+    for sig in sigs:
+        if sig.issubset(actual_cols):
+            return None  # at least one signature satisfied → OK
+
+    # ── Build error message ──────────────────────────────────────────────────
+    lines = [
+        f"ERROR: File {excel_name} không khớp schema expected cho {logical_name}",
+        "",
+        "Expected one of:",
+    ]
+    for sig in sigs:
+        lines.append(f"  * {sorted(sig)}")
+
+    # Show up to 30 actual columns for debugging
+    sorted_cols = sorted(str(c) for c in actual_cols)
+    shown = sorted_cols[:30]
+    lines.append("")
+    lines.append(
+        f"Detected columns ({len(actual_cols)} total"
+        + (f", first 30 shown" if len(actual_cols) > 30 else "")
+        + "):"
+    )
+    lines.append(f"  {shown}")
+
+    # Heuristic: many Unnamed columns → likely an aging/pivot MISA export
+    unnamed_count = sum(1 for c in actual_cols if str(c).startswith("Unnamed:"))
+    if unnamed_count >= 10:
+        lines.append("")
+        lines.append(
+            f"Heuristic: Detected possible aging receivables report "
+            f"({unnamed_count} unnamed columns)."
+        )
+        lines.append(
+            "  File này có vẻ là báo cáo phân tích công nợ tuổi nợ, "
+            "không phải dữ liệu giao dịch."
+        )
+
+    action = _ACTION_HINTS.get(logical_name, "Hãy kiểm tra lại loại file và thử lại.")
+    lines.append("")
+    lines.append(f"Action: {action}")
+
+    return "\n".join(lines)
+
+
+# ─── Path resolution ──────────────────────────────────────────────────────────
 
 def _configure_stdout():
     # Avoid Windows cp1252 crashes when printing Vietnamese column names.
@@ -91,6 +191,14 @@ def main():
 
         # Ép toàn bộ raw về string để tránh lỗi mixed types từ Excel
         df = df.astype("string")
+
+        # ── Schema validation — BEFORE writing to disk ────────────────────
+        logical_name = cfg["output"].replace(".parquet", "")
+        schema_err = _validate_schema_signature(df, excel_name, logical_name)
+        if schema_err:
+            print(schema_err, file=sys.stderr)
+            sys.exit(1)
+        # ─────────────────────────────────────────────────────────────────
 
         print("Columns:", list(df.columns))
         print(f"Rows: {len(df)}")
