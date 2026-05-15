@@ -1,23 +1,103 @@
+import argparse
+import sys
+from pathlib import Path
+
 from pyspark.sql import functions as F
 from src.common.spark_session import create_spark
 
-RAW_PATH = "data/raw/ban_hang.parquet"
-OUT_PATH = "data/bronze/bronze_ban_hang"
+LEGACY_RAW_PATH = "data/raw/ban_hang.parquet"
+LEGACY_OUT_PATH = "data/bronze/bronze_ban_hang"
+
+# Schema A: Sổ bán hàng (Sales Journal) — MISA nhật ký bán hàng
+_SCHEMA_A_KEYS = {"Ngày hạch toán", "Số chứng từ", "Tổng tiền thanh toán"}
+# Schema B: Danh sách hóa đơn (Invoice List) — MISA báo cáo hóa đơn điện tử
+_SCHEMA_B_KEYS = {"Ngày hóa đơn", "Giá trị hóa đơn"}
+
+
+def _resolve_paths(company_id: str | None) -> tuple[str, str]:
+    """Return (raw_path, out_path) as strings.
+
+    With company_id  → tenant-scoped absolute paths via app.company_paths
+    Without          → legacy relative paths (backward compat)
+    """
+    if not company_id:
+        return LEGACY_RAW_PATH, LEGACY_OUT_PATH
+
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_bronze_dir, get_raw_dir
+        return (
+            str(get_raw_dir(company_id) / "ban_hang.parquet"),
+            str(get_bronze_dir(company_id) / "bronze_ban_hang"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        base = _root / "data" / "companies" / company_id
+        return str(base / "raw" / "ban_hang.parquet"), str(base / "bronze" / "bronze_ban_hang")
+
+
+def _detect_schema(columns) -> str:
+    """Detect Schema A or B from parquet column list.
+
+    Returns 'A' (Sales Journal) or 'B' (Invoice List).
+    Raises ValueError with actionable message if neither matches.
+    """
+    col_set = set(columns)
+    if _SCHEMA_A_KEYS.issubset(col_set):
+        return "A"
+    if _SCHEMA_B_KEYS.issubset(col_set):
+        return "B"
+    raise ValueError(
+        "bronze_ban_hang: không nhận ra schema dữ liệu.\n"
+        f"  Schema A cần có: {sorted(_SCHEMA_A_KEYS)}\n"
+        f"  Schema B cần có: {sorted(_SCHEMA_B_KEYS)}\n"
+        f"  Columns thực tế ({len(columns)}): {sorted(columns)}"
+    )
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Bronze layer: ban_hang")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    raw_path, out_path = _resolve_paths(company_id)
+
+    if company_id:
+        print(f"[bronze_ban_hang] company_id={company_id}")
+    else:
+        print("[bronze_ban_hang] No company_id — using legacy global paths")
+    print(f"[bronze_ban_hang] raw={raw_path}")
+    print(f"[bronze_ban_hang] out={out_path}")
+
     spark = create_spark("bronze_ban_hang")
 
-    df = spark.read.parquet(RAW_PATH)
+    df = spark.read.parquet(raw_path)
 
-    # 1) Chỉ lấy các cột cần dùng
-    df = df.select(
-        F.col("Khách hàng").alias("customer_name"),
-        F.col("Số hóa đơn").alias("invoice_id_raw"),
-        F.col("Số chứng từ").alias("document_id"),
-        F.col("Ngày hạch toán").alias("sale_date_raw"),
-        F.col("Tổng tiền thanh toán").alias("sale_amount_raw")
-    )
+    # 1) Detect schema rồi select về canonical columns
+    schema = _detect_schema(df.columns)
+    print(f"[bronze_ban_hang] schema={schema}")
+
+    if schema == "A":
+        # Schema A — Sổ bán hàng: Ngày hạch toán / Số chứng từ / Tổng tiền thanh toán
+        df = df.select(
+            F.col("Khách hàng").alias("customer_name"),
+            F.col("Số hóa đơn").alias("invoice_id_raw"),
+            F.col("Số chứng từ").alias("document_id"),
+            F.col("Ngày hạch toán").alias("sale_date_raw"),
+            F.col("Tổng tiền thanh toán").alias("sale_amount_raw"),
+        )
+    else:
+        # Schema B — Danh sách hóa đơn: Ngày hóa đơn / Số hóa đơn / Giá trị hóa đơn
+        df = df.select(
+            F.col("Khách hàng").alias("customer_name"),
+            F.col("Số hóa đơn").alias("invoice_id_raw"),
+            F.col("Số hóa đơn").alias("document_id"),
+            F.col("Ngày hóa đơn").alias("sale_date_raw"),
+            F.col("Giá trị hóa đơn").alias("sale_amount_raw"),
+        )
 
     # 2) Chuẩn hóa text trước
     df = df.withColumn(
@@ -73,8 +153,8 @@ def main():
         "sale_amount"
     )
 
-    df.write.mode("overwrite").parquet(OUT_PATH)
-    print(f"Saved to {OUT_PATH}")
+    df.write.mode("overwrite").parquet(out_path)
+    print(f"Saved to {out_path}")
 
 
 if __name__ == "__main__":

@@ -1,14 +1,64 @@
+import argparse
+import sys
+from pathlib import Path
+
 from pyspark.sql import functions as F
 from src.common.spark_session import create_spark
 
-RAW_PATH = "data/raw/khach_hang.parquet"
-OUT_PATH = "data/bronze/bronze_khach_hang"
+LEGACY_RAW_PATH = "data/raw/khach_hang.parquet"
+LEGACY_OUT_PATH = "data/bronze/bronze_khach_hang"
+
+_REQUIRED_COLS = {"Mã khách hàng", "Tên khách hàng"}
+
+
+def _resolve_paths(company_id: str | None) -> tuple[str, str]:
+    if not company_id:
+        return LEGACY_RAW_PATH, LEGACY_OUT_PATH
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_bronze_dir, get_raw_dir
+        return (
+            str(get_raw_dir(company_id) / "khach_hang.parquet"),
+            str(get_bronze_dir(company_id) / "bronze_khach_hang"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        base = _root / "data" / "companies" / company_id
+        return str(base / "raw" / "khach_hang.parquet"), str(base / "bronze" / "bronze_khach_hang")
+
+
+def _validate_schema(df) -> None:
+    missing = _REQUIRED_COLS - set(df.columns)
+    if missing:
+        raise ValueError(
+            f"bronze_khach_hang: thiếu cột bắt buộc.\n"
+            f"  Cần có: {sorted(_REQUIRED_COLS)}\n"
+            f"  Thiếu : {sorted(missing)}\n"
+            f"  Columns thực tế ({len(df.columns)}): {sorted(df.columns)}"
+        )
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Bronze layer: khach_hang")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    raw_path, out_path = _resolve_paths(company_id)
+
+    if company_id:
+        print(f"[bronze_khach_hang] company_id={company_id}")
+    else:
+        print("[bronze_khach_hang] No company_id — using legacy global paths")
+    print(f"[bronze_khach_hang] raw={raw_path}")
+    print(f"[bronze_khach_hang] out={out_path}")
+
     spark = create_spark("bronze_khach_hang")
 
-    df = spark.read.parquet(RAW_PATH)
+    df = spark.read.parquet(raw_path)
+    _validate_schema(df)
 
     df = df.select(
         F.col("Mã khách hàng").alias("customer_id"),
@@ -37,8 +87,8 @@ def main():
     # deduplicate
     df = df.dropDuplicates(["customer_name_std"])
 
-    df.write.mode("overwrite").parquet(OUT_PATH)
-    print(f"Saved to {OUT_PATH}")
+    df.write.mode("overwrite").parquet(out_path)
+    print(f"Saved to {out_path}")
 
 
 if __name__ == "__main__":

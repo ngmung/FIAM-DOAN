@@ -7,19 +7,25 @@ Phiên bản PANDAS-ONLY do Python 3.13 chưa tương thích PySpark khi write.
 - TÁCH RIÊNG: KH (khách hàng) vs NCC (nhà cung cấp)
 - Loại text rác từ phần header lặp
 - Chỉ giữ customer_code có format đúng (KH/CN + số)
+
+[FIX v3] Multi-tenant support:
+- Thêm --company-id để đọc/ghi theo tenant path
+- COLUMN_MAP bỏ hardcode tên công ty: cột đầu tiên rename theo df.columns[0] tại runtime
 """
+import argparse
 import os
 import re
 import shutil
+import sys
+from pathlib import Path
+
 import pandas as pd
 
-RAW_PATH = "data/raw/phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet"
-OUT_DIR = "data/bronze/bronze_cong_no"
-OUT_PATH = os.path.join(OUT_DIR, "part-00000.snappy.parquet")
-SUCCESS_FLAG = os.path.join(OUT_DIR, "_SUCCESS")
+LEGACY_RAW_PATH = "data/raw/phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet"
+LEGACY_OUT_DIR = "data/bronze/bronze_cong_no"
 
+# Cột đầu tiên trong MISA export là tên công ty — khác nhau mỗi tenant, xử lý tại runtime
 COLUMN_MAP = {
-    "CÔNG TY TNHH VẬT LIỆU XÂY DỰNG PHƯƠNG BẮC": "customer_code",
     "Unnamed: 1": "customer_name",
     "Unnamed: 3": "address",
     "Unnamed: 5": "total_debt",
@@ -38,6 +44,27 @@ COLUMN_MAP = {
     "Unnamed: 20": "overdue_total",
 }
 
+
+def _resolve_paths(company_id: str | None) -> tuple[str, str]:
+    if not company_id:
+        return LEGACY_RAW_PATH, LEGACY_OUT_DIR
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_bronze_dir, get_raw_dir
+        return (
+            str(get_raw_dir(company_id) / "phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet"),
+            str(get_bronze_dir(company_id) / "bronze_cong_no"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        base = _root / "data" / "companies" / company_id
+        return (
+            str(base / "raw" / "phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet"),
+            str(base / "bronze" / "bronze_cong_no"),
+        )
+
 NUMERIC_COLS = [
     "total_debt", "no_due_date_debt",
     "before_due_0_30", "before_due_31_60", "before_due_61_90",
@@ -51,12 +78,38 @@ VALID_CODE_PATTERN = re.compile(r"^(KH|NCC|CN)\d+$", re.IGNORECASE)
 
 
 def main():
-    print(f"[INFO] Reading {RAW_PATH}")
-    df = pd.read_parquet(RAW_PATH)
+    parser = argparse.ArgumentParser(description="Bronze layer: cong_no")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    raw_path, out_dir = _resolve_paths(company_id)
+    out_path = os.path.join(out_dir, "part-00000.snappy.parquet")
+    success_flag = os.path.join(out_dir, "_SUCCESS")
+
+    if company_id:
+        print(f"[bronze_cong_no] company_id={company_id}")
+    else:
+        print("[bronze_cong_no] No company_id — using legacy global paths")
+    print(f"[bronze_cong_no] raw={raw_path}")
+    print(f"[bronze_cong_no] out={out_dir}")
+
+    if not Path(raw_path).exists():
+        print(
+            f"ERROR: phan_tich_cong_no...parquet không tồn tại: {raw_path}\n"
+            f"Hãy upload file và chạy excel_to_raw.py --company-id {company_id or ''} trước.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    print(f"[INFO] Reading {raw_path}")
+    df = pd.read_parquet(raw_path)
 
     df = df.iloc[9:].reset_index(drop=True)
+    # Cột đầu tiên là tên công ty (khác nhau mỗi tenant) — rename theo position
+    df = df.rename(columns={df.columns[0]: "customer_code"})
     df = df.rename(columns=COLUMN_MAP)
-    df = df[list(COLUMN_MAP.values())]
+    df = df[["customer_code"] + list(COLUMN_MAP.values())]
 
     # Filter ban đầu
     df = df[df["customer_code"].notna()].copy()
@@ -106,16 +159,16 @@ def main():
         "overdue_91_120", "overdue_over_120", "overdue_total",
     ]]
 
-    if os.path.exists(OUT_DIR):
-        shutil.rmtree(OUT_DIR)
-    os.makedirs(OUT_DIR, exist_ok=True)
-    df.to_parquet(OUT_PATH, engine="pyarrow", compression="snappy", index=False)
-    open(SUCCESS_FLAG, "w").close()
+    if os.path.exists(out_dir):
+        shutil.rmtree(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    df.to_parquet(out_path, engine="pyarrow", compression="snappy", index=False)
+    open(success_flag, "w").close()
 
     # ==== Báo cáo phân loại ====
     print()
     print("=" * 60)
-    print(f"[OK] Saved to {OUT_DIR}")
+    print(f"[OK] Saved to {out_dir}")
     print(f"[OK] Total rows after cleaning: {len(df)}")
     print()
     print("PHÂN LOẠI ENTITY")

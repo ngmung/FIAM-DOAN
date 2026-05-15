@@ -1,21 +1,90 @@
+import argparse
+import sys
+from pathlib import Path
+
 from pyspark.sql import functions as F
 from src.common.spark_session import create_spark
 
-GRID_PATH = "data/silver/silver_customer_month_grid"
-SALES_PATH = "data/silver/silver_sales"
-PAYMENTS_PATH = "data/silver/silver_payments"
-CUSTOMERS_PATH = "data/silver/silver_customers"
-OUT_PATH = "data/silver/silver_customer_monthly_base"
+LEGACY_GRID_PATH = "data/silver/silver_customer_month_grid"
+LEGACY_SALES_PATH = "data/silver/silver_sales"
+LEGACY_PAYMENTS_PATH = "data/silver/silver_payments"
+LEGACY_CUSTOMERS_PATH = "data/silver/silver_customers"
+LEGACY_OUT_PATH = "data/silver/silver_customer_monthly_base"
+
+
+def _resolve_paths(company_id: str | None) -> tuple[str, str, str, str, str]:
+    if not company_id:
+        return (
+            LEGACY_GRID_PATH,
+            LEGACY_SALES_PATH,
+            LEGACY_PAYMENTS_PATH,
+            LEGACY_CUSTOMERS_PATH,
+            LEGACY_OUT_PATH,
+        )
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_silver_dir
+        silver = get_silver_dir(company_id)
+        return (
+            str(silver / "silver_customer_month_grid"),
+            str(silver / "silver_sales"),
+            str(silver / "silver_payments"),
+            str(silver / "silver_customers"),
+            str(silver / "silver_customer_monthly_base"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        silver = _root / "data" / "companies" / company_id / "silver"
+        return (
+            str(silver / "silver_customer_month_grid"),
+            str(silver / "silver_sales"),
+            str(silver / "silver_payments"),
+            str(silver / "silver_customers"),
+            str(silver / "silver_customer_monthly_base"),
+        )
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Silver layer: customer_monthly_base")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    grid_path, sales_path, payments_path, customers_path, out_path = _resolve_paths(company_id)
+
+    if company_id:
+        print(f"[silver_customer_monthly_base] company_id={company_id}")
+    else:
+        print("[silver_customer_monthly_base] No company_id — using legacy global paths")
+    print(f"[silver_customer_monthly_base] grid    ={grid_path}")
+    print(f"[silver_customer_monthly_base] sales   ={sales_path}")
+    print(f"[silver_customer_monthly_base] payments={payments_path}")
+    print(f"[silver_customer_monthly_base] customer={customers_path}")
+    print(f"[silver_customer_monthly_base] out     ={out_path}")
+
+    for path, label, prereq in [
+        (grid_path,     "silver_customer_month_grid", "silver_customer_month_grid.py"),
+        (sales_path,    "silver_sales",               "silver_sales.py"),
+        (payments_path, "silver_payments",            "silver_payments.py"),
+        (customers_path,"silver_customers",           "silver_customers.py"),
+    ]:
+        if not Path(path).exists():
+            print(
+                f"ERROR: {label} không tồn tại: {path}\n"
+                f"Hãy chạy {prereq} --company-id {company_id or ''} trước.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
     spark = create_spark("silver_customer_monthly_base")
 
     # Đọc dữ liệu
-    grid = spark.read.parquet(GRID_PATH)
-    sales = spark.read.parquet(SALES_PATH)
-    payments = spark.read.parquet(PAYMENTS_PATH)
-    customers = spark.read.parquet(CUSTOMERS_PATH)
+    grid = spark.read.parquet(grid_path)
+    sales = spark.read.parquet(sales_path)
+    payments = spark.read.parquet(payments_path)
+    customers = spark.read.parquet(customers_path)
 
     # Tránh trùng cột từ sales
     if "customer_id" in sales.columns:
@@ -115,8 +184,8 @@ def main():
     count = df.count()
     print(f"Silver rows sau khi filter: {count}")
 
-    df.write.mode("overwrite").parquet(OUT_PATH)
-    print(f"Saved to {OUT_PATH}")
+    df.write.mode("overwrite").parquet(out_path)
+    print(f"Saved to {out_path}")
 
 
 if __name__ == "__main__":

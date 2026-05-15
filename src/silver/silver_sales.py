@@ -1,16 +1,70 @@
+import argparse
+import sys
+from pathlib import Path
+
 from pyspark.sql import functions as F
 from src.common.spark_session import create_spark
 
-IN_PATH = "data/bronze/bronze_ban_hang"
-CUSTOMER_PATH = "data/silver/silver_customers"
-OUT_PATH = "data/silver/silver_sales"
+LEGACY_IN_PATH = "data/bronze/bronze_ban_hang"
+LEGACY_CUSTOMER_PATH = "data/silver/silver_customers"
+LEGACY_OUT_PATH = "data/silver/silver_sales"
+
+
+def _resolve_paths(company_id: str | None) -> tuple[str, str, str]:
+    if not company_id:
+        return LEGACY_IN_PATH, LEGACY_CUSTOMER_PATH, LEGACY_OUT_PATH
+    try:
+        _root = Path(__file__).resolve().parents[2]
+        if str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
+        from app.company_paths import get_bronze_dir, get_silver_dir
+        return (
+            str(get_bronze_dir(company_id) / "bronze_ban_hang"),
+            str(get_silver_dir(company_id) / "silver_customers"),
+            str(get_silver_dir(company_id) / "silver_sales"),
+        )
+    except ImportError:
+        _root = Path(__file__).resolve().parents[2]
+        base = _root / "data" / "companies" / company_id
+        return (
+            str(base / "bronze" / "bronze_ban_hang"),
+            str(base / "silver" / "silver_customers"),
+            str(base / "silver" / "silver_sales"),
+        )
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Silver layer: sales")
+    parser.add_argument("--company-id", default=None, help="Tenant company ID")
+    args = parser.parse_args()
+    company_id = (args.company_id or "").strip() or None
+
+    in_path, customer_path, out_path = _resolve_paths(company_id)
+
+    if company_id:
+        print(f"[silver_sales] company_id={company_id}")
+    else:
+        print("[silver_sales] No company_id — using legacy global paths")
+    print(f"[silver_sales] in       ={in_path}")
+    print(f"[silver_sales] customers={customer_path}")
+    print(f"[silver_sales] out      ={out_path}")
+
+    for path, label, prereq in [
+        (in_path, "bronze_ban_hang", "bronze_ban_hang.py"),
+        (customer_path, "silver_customers", "silver_customers.py"),
+    ]:
+        if not Path(path).exists():
+            print(
+                f"ERROR: {label} không tồn tại: {path}\n"
+                f"Hãy chạy {prereq} --company-id {company_id or ''} trước.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
     spark = create_spark("silver_sales")
 
     # đọc dữ liệu bán hàng đã clean ở bronze
-    df = spark.read.parquet(IN_PATH)
+    df = spark.read.parquet(in_path)
 
     # aggregate sales theo customer_name_std + month
     sales = (
@@ -25,7 +79,7 @@ def main():
 
     # đọc dimension khách hàng để gắn customer_id + customer_name
     customers = (
-        spark.read.parquet(CUSTOMER_PATH)
+        spark.read.parquet(customer_path)
         .select("customer_id", "customer_name", "customer_name_std")
         .dropDuplicates(["customer_name_std"])
     )
@@ -92,8 +146,8 @@ def main():
         invalid_avg_max.show(20, truncate=False)
 
     # ghi output
-    sales.write.mode("overwrite").parquet(OUT_PATH)
-    print(f"Saved to {OUT_PATH}")
+    sales.write.mode("overwrite").parquet(out_path)
+    print(f"Saved to {out_path}")
 
 
 if __name__ == "__main__":
