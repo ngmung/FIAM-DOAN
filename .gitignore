@@ -48,7 +48,25 @@ data/modeling/
 data/landing/
 data/export/
 
-# Data theo company
+# Node
+node_modules/
+
+# Excel / CSV raw data (never source code)
+*.xlsx
+*.xls
+
+# Data theo company (generated at runtime — KHÔNG commit)
+data/companies/*/landing/
+data/companies/*/raw/
+data/companies/*/bronze/
+data/companies/*/silver/
+data/companies/*/gold/
+data/companies/*/marts/
+data/companies/*/uploads/
+data/companies/*/workspace/
+data/companies/*/tenant_status.json
+
+# Legacy wrong-prefix entries (kept for safety, actual paths above)
 app/data/companies/*/raw/
 app/data/companies/*/bronze/
 app/data/companies/*/silver/
@@ -56,8 +74,6 @@ app/data/companies/*/gold/
 app/data/companies/*/marts/
 app/data/companies/*/modeling/
 app/data/companies/*/landing/
-data/companies/*/uploads/
-data/companies/*/workspace/
 app/data/runtime/
 
 # Excel/CSV preview
