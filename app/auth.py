@@ -2,6 +2,8 @@ import streamlit as st
 import mysql.connector
 from mysql.connector import Error
 import re as _re_auth
+from services.db_service import get_env
+from services.security_service import hash_password, verify_password
 
 
 # Helper: strip leading whitespace để Markdown không hiểu là code block
@@ -11,11 +13,11 @@ def _md_clean(html):
 
 # ── CẤU HÌNH KẾT NỐI MySQL ──────────────────────────────────
 DB_CONFIG = {
-    "host":     "127.0.0.1",
-    "port":     3306,
-    "user":     "root",
-    "password": "mung@000204",
-    "database": "fiam_db",
+    "host":     get_env("DB_HOST", "127.0.0.1"),
+    "port":     int(get_env("DB_PORT", "3306")),
+    "user":     get_env("DB_USER", "root"),
+    "password": get_env("DB_PASSWORD", ""),
+    "database": get_env("DB_NAME", "fiam_db"),
 }
 
 # ── MÀU SẮC TEAL — đồng bộ landing page ────────────────────
@@ -41,34 +43,34 @@ SUPERADMIN_SECTIONS = [
     ("CÁ NHÂN",     ["Hồ sơ"]),
 ]
 
-# Flat list cho routing validation
+COMPANY_ADMIN_SECTIONS = [
+    ("",           ["Tổng quan"]),
+    ("DỮ LIỆU",   ["Upload dữ liệu", "Trạng thái xử lý"]),
+    ("NGHIỆP VỤ", ["Công nợ", "Rủi ro khách hàng", "Dự báo doanh thu"]),
+    ("AI",         ["AI Insights"]),
+    ("BÁO CÁO",   ["Báo cáo"]),
+    ("QUẢN TRỊ",  ["Nhân viên", "Cấu hình công ty"]),
+    ("CÁ NHÂN",   ["Thông tin cá nhân"]),
+]
+
+# Flat list cho routing validation — CompanyAdmin (owner) gets extra page
 ROLE_PAGES = {
     "SuperAdmin": [p for _, pages in SUPERADMIN_SECTIONS for p in pages],
-    "CompanyAdmin": [
-        "Quản trị công ty",
-        "Tổng quan",
-        "Phân tích doanh thu",
-        "Rủi ro khách hàng",
-        "Ưu tiên thu hồi",
-        "Giải thích SHAP",
-        "Phân khúc KH",
-        "Benchmark Spark",
-        "Thông tin cá nhân",
-    ],
+    "CompanyAdmin": [p for _, pages in COMPANY_ADMIN_SECTIONS for p in pages] + ["Công ty khách hàng"],
     "Accountant": [
         "Tổng quan",
-        "Phân tích doanh thu",
+        "Công nợ",
         "Rủi ro khách hàng",
+        "Dự báo doanh thu",
         "Thông tin cá nhân",
     ],
     "Manager": [
         "Tổng quan",
-        "Phân tích doanh thu",
+        "Công nợ",
         "Rủi ro khách hàng",
-        "Ưu tiên thu hồi",
-        "Giải thích SHAP",
-        "Phân khúc KH",
-        "Benchmark Spark",
+        "Dự báo doanh thu",
+        "AI Insights",
+        "Báo cáo",
         "Thông tin cá nhân",
     ],
 }
@@ -110,11 +112,22 @@ PAGE_ICONS = {
     "Giải thích SHAP":     "🔍",
     "Phân khúc KH":        "👥",
     "Benchmark Spark":     "⚡",
+
+    # ── COMPANY ADMIN WORKSPACE ──
+    "Upload dữ liệu":        "📤",
+    "Trạng thái xử lý":     "⚙️",
+    "Công nợ":               "📋",
+    "Dự báo doanh thu":      "📈",
+    "AI Insights":           "🤖",
+    "Báo cáo":               "📄",
+    "Nhân viên":             "👥",
+    "Cấu hình công ty":      "⚙️",
+    "Công ty khách hàng":    "🏢",  # Owner-only: manage client tenants
 }
 
 ROLE_LABELS = {
     "SuperAdmin":   "Quản trị hệ thống",
-    "CompanyAdmin": "Admin công ty",
+    "CompanyAdmin": "Quản trị viên Workspace",
     "Accountant":   "Kế toán",
     "Manager":      "Quản lý",
 }
@@ -158,6 +171,40 @@ def get_user_by_email(email):
         conn.close()
 
 
+_CO_COLS = """
+    c.id, c.name, c.tax, c.city, c.industry, c.email, c.phone,
+    c.status, c.owner_user_id, c.created_at,
+    COALESCE(c.company_type, 'client') AS company_type
+"""
+
+
+def _commit_company_to_session(
+    selected: dict,
+    all_companies: list,
+    username: str = "",
+    action: str = "SELECT_COMPANY",
+):
+    """
+    Set session_state for company context — always call this instead of
+    setting st.session_state['company'] directly, so company_type and
+    owner_company_name are always consistent.
+    """
+    st.session_state["step"]       = "dashboard"
+    st.session_state["company"]    = selected
+    st.session_state["company_id"] = selected.get("id")
+
+    if selected.get("company_type") == "client":
+        owner = next(
+            (c for c in all_companies if c.get("company_type") == "owner"),
+            None,
+        )
+        st.session_state["owner_company_name"] = owner["name"] if owner else ""
+    else:
+        st.session_state["owner_company_name"] = ""
+
+    if username:
+        log_action(username, action, selected["name"])
+
 def get_companies_by_user(user_id):
     conn = get_connection()
     if not conn:
@@ -171,15 +218,21 @@ def get_companies_by_user(user_id):
 
         if user["role"] == "SuperAdmin":
             cursor.execute(
-                "SELECT * FROM companies WHERE status = 'active' ORDER BY name"
+                f"SELECT {_CO_COLS} FROM companies c "
+                f"WHERE c.status = 'active' "
+                f"ORDER BY c.company_type DESC, c.name"
             )
         else:
-            cursor.execute("""
-                SELECT c.* FROM companies c
+            cursor.execute(
+                f"""
+                SELECT {_CO_COLS}
+                FROM companies c
                 JOIN user_companies uc ON c.id = uc.company_id
                 WHERE uc.user_id = %s AND c.status = 'active'
-                ORDER BY c.name
-            """, (user_id,))
+                ORDER BY c.company_type DESC, c.name
+                """,
+                (user_id,),
+            )
         return cursor.fetchall()
     except Exception:
         return []
@@ -197,7 +250,7 @@ def register_user(username, password, full_name, email, role, initials):
         cursor.execute(
             "INSERT INTO users (username, password, full_name, email, role, initials, status) "
             "VALUES (%s,%s,%s,%s,%s,%s,'pending')",
-            (username, password, full_name, email, role, initials)
+            (username, hash_password(password), full_name, email, role, initials)
         )
         conn.commit()
         return True, "Đăng ký thành công!"
@@ -349,7 +402,7 @@ def register_company_admin(
             """INSERT INTO users
                (username, password, full_name, email, phone, role, initials, status)
                VALUES (%s, %s, %s, %s, %s, 'CompanyAdmin', %s, 'pending')""",
-            (username, password, full_name, email, phone, initials)
+            (username, hash_password(password), full_name, email, phone, initials)
         )
         new_user_id = cursor.lastrowid  # lấy id vừa tạo
 
@@ -398,7 +451,7 @@ def create_google_user(email, full_name):
         cursor.execute(
             "INSERT IGNORE INTO users (username, password, full_name, email, role, initials, status) "
             "VALUES (%s,%s,%s,%s,%s,%s,'pending')",
-            (username, "google_oauth", full_name, email, "Manager", initials)
+            (username, hash_password("google_oauth_account"), full_name, email, "Manager", initials)
         )
         conn.commit()
         return {
@@ -439,10 +492,12 @@ def _set_session(user, username):
     st.session_state["initials"]  = user["initials"]
     st.session_state["customers"] = None
     if user["role"] == "SuperAdmin":
-        st.session_state["step"]    = "dashboard"
+        st.session_state["step"]               = "dashboard"
+        st.session_state["owner_company_name"] = ""
         st.session_state["company"] = {
             "id": "ALL", "name": "Tất cả công ty",
-            "tax": "", "city": "", "customers": 0
+            "company_type": "owner",
+            "tax": "", "city": "", "customers": 0,
         }
     else:
         st.session_state["step"] = "choose_company"
@@ -539,7 +594,7 @@ def show_login_page():
         password = params.get("password", "").strip()
         st.query_params.clear()
         user = get_user(username)
-        if user and user["password"] == password:
+        if user and verify_password(password, user.get("password")):
             _set_session(user, username)
             log_action(username, "LOGIN", f"Đăng nhập thành công — role: {user['role']}")
             st.rerun()
@@ -793,7 +848,7 @@ def show_login_page():
             st.markdown('</div>', unsafe_allow_html=True)
             if submitted:
                 user = get_user(username)
-                if user and user["password"] == password:
+                if user and verify_password(password, user.get("password")):
                     _set_session(user, username)
                     log_action(username, "LOGIN", f"Đăng nhập trực tiếp — role: {user['role']}")
                     st.rerun()
@@ -826,9 +881,7 @@ def show_company_select():
     companies = get_companies_by_user(user_id) if user_id else []
 
     if len(companies) == 1:
-        st.session_state["step"]    = "dashboard"
-        st.session_state["company"] = companies[0]
-        log_action(username, "SELECT_COMPANY", companies[0]["name"])
+        _commit_company_to_session(companies[0], companies, username)
         st.rerun()
         return
 
@@ -897,9 +950,7 @@ def show_company_select():
         """, unsafe_allow_html=True)
 
         if st.button("VÀO HỆ THỐNG →", use_container_width=True, type="primary"):
-            st.session_state["step"]    = "dashboard"
-            st.session_state["company"] = selected_company
-            log_action(username, "SELECT_COMPANY", selected_company["name"])
+            _commit_company_to_session(selected_company, companies, username)
             st.rerun()
 
         if st.button("Đăng xuất", use_container_width=True):
@@ -936,28 +987,109 @@ def show_sidebar_user():
     </div>
     """), unsafe_allow_html=True)
 
+    # ── COMPANY CONTEXT BADGE (non-SuperAdmin) ──
+    if role != "SuperAdmin":
+        co = st.session_state.get("company", {})
+        co_name  = co.get("name", "")         if isinstance(co, dict) else ""
+        co_type  = co.get("company_type", "client") if isinstance(co, dict) else "client"
+        # owner_company_name is stored in session when user switches to a client workspace
+        owner_name = str(st.session_state.get("owner_company_name", "")).strip()
+        if co_name:
+            if co_type == "owner":
+                badge_html   = '<span style="background:#0d9373;color:#fff;font-size:9px;font-weight:800;padding:1px 6px;border-radius:4px;letter-spacing:.06em;">🏠 NỘI BỘ</span>'
+                border_color = "rgba(13,147,115,0.45)"
+                managed_line = ""
+            else:
+                badge_html   = '<span style="background:#6366f1;color:#fff;font-size:9px;font-weight:800;padding:1px 6px;border-radius:4px;letter-spacing:.06em;">🏢 KHÁCH HÀNG</span>'
+                border_color = "rgba(99,102,241,0.45)"
+                managed_line = (
+                    f'<div class="sb-ctx-managed">Quản lý bởi: {owner_name}</div>'
+                    if owner_name else ""
+                )
+            st.sidebar.markdown(_md_clean(f"""
+            <style>
+            .sb-company-ctx {{
+                margin: 0 12px 10px;
+                padding: 8px 12px;
+                background: rgba(255,255,255,0.06);
+                border-radius: 8px;
+                border-left: 3px solid {border_color};
+                border-top: 1px solid rgba(255,255,255,0.07);
+                border-right: 1px solid rgba(255,255,255,0.07);
+                border-bottom: 1px solid rgba(255,255,255,0.07);
+            }}
+            .sb-ctx-label {{
+                font-size: 9px;
+                font-weight: 800;
+                color: rgba(255,255,255,0.38);
+                text-transform: uppercase;
+                letter-spacing: 0.12em;
+                margin-bottom: 4px;
+                display: flex;
+                align-items: center;
+                gap: 6px;
+            }}
+            .sb-ctx-name {{
+                font-size: 12px;
+                font-weight: 700;
+                color: rgba(255,255,255,0.88);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                margin-bottom: 2px;
+            }}
+            .sb-ctx-managed {{
+                font-size: 10px;
+                color: rgba(255,255,255,0.42);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }}
+            </style>
+            <div class="sb-company-ctx">
+                <div class="sb-ctx-label">{badge_html}</div>
+                <div class="sb-ctx-name">{co_name}</div>
+                {managed_line}
+            </div>
+            """), unsafe_allow_html=True)
+
     # ── DETERMINE SECTIONS theo role ──
     if role == "SuperAdmin":
         sections = SUPERADMIN_SECTIONS
         state_key = "sa_page"
         default_page = "Tổng quan"
     else:
-        pages = ROLE_PAGES.get(role, ["Tổng quan"])
-        business_pages = [p for p in pages
-                          if p not in ["Tổng quan", "Thông tin cá nhân", "Quản trị công ty"]]
-        admin_pages = ["Quản trị công ty"] if "Quản trị công ty" in pages else []
-        personal_pages = ["Thông tin cá nhân"] if "Thông tin cá nhân" in pages else []
-        sections = [
-            ("",          ["Tổng quan"]),
-        ]
-        if admin_pages:
-            sections.append(("QUẢN TRỊ", admin_pages))
-        if business_pages:
-            sections.append(("NGHIỆP VỤ", business_pages))
-        if personal_pages:
-            sections.append(("CÁ NHÂN", personal_pages))
+        if role == "CompanyAdmin":
+            co_type_nav = (
+                st.session_state.get("company", {}).get("company_type", "client")
+                if isinstance(st.session_state.get("company"), dict) else "client"
+            )
+            if co_type_nav == "owner":
+                # Owner gets an extra "Công ty khách hàng" entry under QUẢN TRỊ
+                sections = [
+                    ("",           ["Tổng quan"]),
+                    ("DỮ LIỆU",   ["Upload dữ liệu", "Trạng thái xử lý"]),
+                    ("NGHIỆP VỤ", ["Công nợ", "Rủi ro khách hàng", "Dự báo doanh thu"]),
+                    ("AI",         ["AI Insights"]),
+                    ("BÁO CÁO",   ["Báo cáo"]),
+                    ("QUẢN TRỊ",  ["Công ty khách hàng", "Nhân viên", "Cấu hình công ty"]),
+                    ("CÁ NHÂN",   ["Thông tin cá nhân"]),
+                ]
+            else:
+                sections = COMPANY_ADMIN_SECTIONS
+            default_page = "Tổng quan"
+        else:
+            pages = ROLE_PAGES.get(role, ["Tổng quan"])
+            business_pages = [p for p in pages
+                              if p not in ["Tổng quan", "Thông tin cá nhân"]]
+            personal_pages = ["Thông tin cá nhân"] if "Thông tin cá nhân" in pages else []
+            sections = [("", ["Tổng quan"])]
+            if business_pages:
+                sections.append(("NGHIỆP VỤ", business_pages))
+            if personal_pages:
+                sections.append(("CÁ NHÂN", personal_pages))
+            default_page = pages[0] if pages else "Tổng quan"
         state_key = f"{role}_page"
-        default_page = pages[0] if pages else "Tổng quan"
 
     all_pages = [p for _, ps in sections for p in ps]
 

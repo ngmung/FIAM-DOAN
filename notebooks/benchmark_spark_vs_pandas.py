@@ -1,234 +1,148 @@
 """
-Benchmark Spark vs Pandas
-Đo thời gian và memory cho các phép tính cốt lõi trong pipeline
-Output: reports/benchmark_results.json
+Benchmark Spark vs Pandas tren 4 phep tinh thuc te cua du an.
+Chay sau khi generate_data.py da sinh ra data/raw/invoices.parquet
 """
-import os
 import time
 import json
-import tracemalloc
+import sys
+import os
+sys.stdout.reconfigure(encoding="utf-8")
+
+# Add project root so "src" module is importable
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 import pandas as pd
-import numpy as np
-
-os.makedirs("reports", exist_ok=True)
-
-# ── Load data ────────────────────────────────────────────────────────
-print("Loading data...")
-df_pd = pd.read_parquet("data/silver/silver_customer_monthly_base")
-print(f"Dataset: {len(df_pd)} rows x {len(df_pd.columns)} cols")
-print()
-
-results = {}
-
-
-def measure(label, func):
-    """Đo thời gian và memory của một hàm"""
-    # Warm up
-    func()
-
-    # Đo chính thức — 3 lần lấy trung bình
-    times = []
-    mems  = []
-    for _ in range(3):
-        tracemalloc.start()
-        t0 = time.perf_counter()
-        func()
-        t1 = time.perf_counter()
-        _, peak = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
-        times.append(t1 - t0)
-        mems.append(peak / 1024 / 1024)  # MB
-
-    avg_time = round(np.mean(times), 4)
-    avg_mem  = round(np.mean(mems), 2)
-    print(f"  {label:40s}: {avg_time:.3f}s | {avg_mem:.1f} MB")
-    return avg_time, avg_mem
-
-
-# ════════════════════════════════════════════════════════════════════
-# PANDAS BENCHMARKS
-# ════════════════════════════════════════════════════════════════════
-print("=== PANDAS ===")
-
-# 1. Group by + aggregate
-def pandas_groupby():
-    return df_pd.groupby(["customer_id", "month"]).agg(
-        total_sales=("total_sales", "sum"),
-        total_payment=("total_payment", "sum"),
-        invoice_count=("invoice_count", "sum"),
-    ).reset_index()
-
-pd_gb_time, pd_gb_mem = measure("Group by + aggregate", pandas_groupby)
-
-# 2. Rolling window 3 tháng
-def pandas_rolling():
-    df = df_pd.sort_values(["customer_id", "month"])
-    df["sales_3m"] = (
-        df.groupby("customer_id")["total_sales"]
-        .transform(lambda x: x.rolling(3, min_periods=1).sum())
-    )
-    df["payment_3m"] = (
-        df.groupby("customer_id")["total_payment"]
-        .transform(lambda x: x.rolling(3, min_periods=1).sum())
-    )
-    return df
-
-pd_roll_time, pd_roll_mem = measure("Rolling window 3 months", pandas_rolling)
-
-# 3. Lag features
-def pandas_lag():
-    df = df_pd.sort_values(["customer_id", "month"])
-    df["sales_lag_1"] = df.groupby("customer_id")["total_sales"].shift(1)
-    df["sales_lag_3"] = df.groupby("customer_id")["total_sales"].shift(3)
-    df["payment_lag_1"] = df.groupby("customer_id")["total_payment"].shift(1)
-    return df
-
-pd_lag_time, pd_lag_mem = measure("Lag features (1, 3)", pandas_lag)
-
-# 4. Join 2 bảng
-df_customers = pd.read_parquet("data/silver/silver_customers")
-
-def pandas_join():
-    return df_pd.merge(df_customers, on="customer_name_std", how="left")
-
-pd_join_time, pd_join_mem = measure("Join 2 tables", pandas_join)
-
-# 5. Filter + sort + top-N
-def pandas_filter_sort():
-    return (
-        df_pd[df_pd["total_sales"] > 0]
-        .sort_values(["customer_id", "total_sales"], ascending=[True, False])
-        .groupby("customer_id")
-        .head(3)
-    )
-
-pd_filter_time, pd_filter_mem = measure("Filter + sort + top-N", pandas_filter_sort)
-
-
-# ════════════════════════════════════════════════════════════════════
-# SPARK BENCHMARKS
-# ════════════════════════════════════════════════════════════════════
-print()
-print("=== SPARK ===")
-
-from pyspark.sql import SparkSession
+from pathlib import Path
+from src.common.spark_session import create_spark
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
-spark = SparkSession.builder.master("local[*]").appName("benchmark").getOrCreate()
-spark.sparkContext.setLogLevel("ERROR")
 
-df_sp = spark.read.parquet("data/silver/silver_customer_monthly_base")
-df_sp.cache()
-df_sp.count()  # trigger cache
+DATA_PATH = "data/raw/invoices.parquet"
+OUT_PATH  = "reports/benchmark_results.json"
 
-# 1. Group by + aggregate
-def spark_groupby():
-    return df_sp.groupBy("customer_id", "month").agg(
-        F.sum("total_sales").alias("total_sales"),
-        F.sum("total_payment").alias("total_payment"),
-        F.sum("invoice_count").alias("invoice_count"),
-    ).count()
 
-sp_gb_time, sp_gb_mem = measure("Group by + aggregate", spark_groupby)
+def bench(label: str, fn) -> float:
+    t0 = time.perf_counter()
+    fn()
+    elapsed = round(time.perf_counter() - t0, 3)
+    print(f"  {label:40s}: {elapsed:.3f}s")
+    return elapsed
 
-# 2. Rolling window 3 tháng
-def spark_rolling():
-    w3 = Window.partitionBy("customer_id").orderBy("month").rowsBetween(-2, 0)
-    return (
-        df_sp
-        .withColumn("sales_3m", F.sum("total_sales").over(w3))
-        .withColumn("payment_3m", F.sum("total_payment").over(w3))
-        .count()
+
+def run_benchmark():
+    results = {"dataset_rows": 0, "pandas": {}, "spark": {}}
+    Path("reports").mkdir(exist_ok=True)
+
+    # ── Load data ────────────────────────────────────────────────
+    print("\nLoading data...")
+    df_pd = pd.read_parquet(DATA_PATH)
+    results["dataset_rows"] = len(df_pd)
+    print(f"   Rows: {len(df_pd):,}")
+
+    spark  = create_spark("Benchmark")
+    df_sp  = spark.read.parquet(DATA_PATH)
+    df_sp.cache()
+    df_sp.count()   # trigger cache
+
+    # ── Pandas benchmarks ────────────────────────────────────────
+    print("\nPandas:")
+
+    results["pandas"]["groupby_agg"] = bench(
+        "GroupBy + Agg",
+        lambda: df_pd.groupby("customer_id").agg(
+            total=("invoice_amount", "sum"),
+            avg_delay=("overdue_days", "mean"),
+            count=("invoice_id", "count"),
+        )
     )
 
-sp_roll_time, sp_roll_mem = measure("Rolling window 3 months", spark_rolling)
-
-# 3. Lag features
-def spark_lag():
-    w = Window.partitionBy("customer_id").orderBy("month")
-    return (
-        df_sp
-        .withColumn("sales_lag_1", F.lag("total_sales", 1).over(w))
-        .withColumn("sales_lag_3", F.lag("total_sales", 3).over(w))
-        .withColumn("payment_lag_1", F.lag("total_payment", 1).over(w))
-        .count()
+    results["pandas"]["monthly_summary"] = bench(
+        "Monthly summary",
+        lambda: df_pd.groupby(["customer_id", "year_month"]).agg(
+            revenue=("invoice_amount", "sum"),
+            overdue_count=("overdue_days", lambda x: (x > 30).sum()),
+        )
     )
 
-sp_lag_time, sp_lag_mem = measure("Lag features (1, 3)", spark_lag)
-
-# 4. Join 2 bảng
-df_sp_customers = spark.read.parquet("data/silver/silver_customers")
-
-def spark_join():
-    return df_sp.join(df_sp_customers, on="customer_name_std", how="left").count()
-
-sp_join_time, sp_join_mem = measure("Join 2 tables", spark_join)
-
-# 5. Filter + sort + top-N
-def spark_filter_sort():
-    w = Window.partitionBy("customer_id").orderBy(F.desc("total_sales"))
-    return (
-        df_sp.filter(F.col("total_sales") > 0)
-        .withColumn("rn", F.row_number().over(w))
-        .filter(F.col("rn") <= 3)
-        .count()
+    results["pandas"]["rolling_window"] = bench(
+        "Rolling window 3-month late ratio",
+        lambda: (
+            df_pd.sort_values(["customer_id", "invoice_date"])
+                 .groupby("customer_id")["overdue_days"]
+                 .transform(lambda x: (x > 30).rolling(3, min_periods=1).mean())
+        )
     )
 
-sp_filter_time, sp_filter_mem = measure("Filter + sort + top-N", spark_filter_sort)
+    results["pandas"]["filter_sort"] = bench(
+        "Filter overdue + sort by amount",
+        lambda: (
+            df_pd[df_pd["overdue_days"] > 30]
+                 .sort_values("invoice_amount", ascending=False)
+                 .head(100)
+        )
+    )
 
-spark.stop()
+    # ── Spark benchmarks ─────────────────────────────────────────
+    print("\nSpark:")
+
+    results["spark"]["groupby_agg"] = bench(
+        "GroupBy + Agg",
+        lambda: df_sp.groupBy("customer_id").agg(
+            F.sum("invoice_amount").alias("total"),
+            F.avg("overdue_days").alias("avg_delay"),
+            F.count("invoice_id").alias("count"),
+        ).collect()
+    )
+
+    results["spark"]["monthly_summary"] = bench(
+        "Monthly summary",
+        lambda: df_sp.groupBy("customer_id", "year_month").agg(
+            F.sum("invoice_amount").alias("revenue"),
+            F.sum(F.when(F.col("overdue_days") > 30, 1).otherwise(0))
+             .alias("overdue_count"),
+        ).collect()
+    )
+
+    w = (Window.partitionBy("customer_id")
+               .orderBy("invoice_date")
+               .rowsBetween(-60, 0))
+    results["spark"]["rolling_window"] = bench(
+        "Rolling window (Spark Window fn)",
+        lambda: df_sp.withColumn(
+            "rolling_late_ratio",
+            F.avg(F.when(F.col("overdue_days") > 30, 1).otherwise(0)).over(w)
+        ).collect()
+    )
+
+    results["spark"]["filter_sort"] = bench(
+        "Filter overdue + sort by amount",
+        lambda: (
+            df_sp.filter(F.col("overdue_days") > 30)
+                 .orderBy(F.col("invoice_amount").desc())
+                 .limit(100)
+                 .collect()
+        )
+    )
+
+    spark.stop()
+
+    # ── So sanh & luu ────────────────────────────────────────────
+    print("\nBenchmark Results:")
+    print(f"{'Operation':40s} {'Pandas':>10s} {'Spark':>10s} {'Ratio':>10s} {'Winner':>12s}")
+    print("-" * 80)
+    for key in results["pandas"]:
+        p = results["pandas"][key]
+        s = results["spark"][key]
+        ratio = s / p if p > 0 else 0
+        winner = "Spark" if ratio < 1 else "Pandas"
+        print(f"{key:40s} {p:>9.3f}s {s:>9.3f}s {ratio:>9.2f}x  {winner:>12s}")
+
+    with open(OUT_PATH, "w", encoding="utf-8") as f:
+        json.dump(results, f, ensure_ascii=False, indent=2)
+
+    print(f"\nSaved to {OUT_PATH}")
 
 
-# ════════════════════════════════════════════════════════════════════
-# KẾT QUẢ
-# ════════════════════════════════════════════════════════════════════
-print()
-print("=" * 75)
-print(f"{'Phep tinh':<35} {'Pandas(s)':>10} {'Spark(s)':>10} {'Spark/Pandas':>12} {'Pandas MB':>10} {'Spark MB':>10}")
-print("=" * 75)
-
-ops = [
-    ("Group by + aggregate",    pd_gb_time,     sp_gb_time,     pd_gb_mem,     sp_gb_mem),
-    ("Rolling window 3 months", pd_roll_time,   sp_roll_time,   pd_roll_mem,   sp_roll_mem),
-    ("Lag features (1, 3)",     pd_lag_time,    sp_lag_time,    pd_lag_mem,    sp_lag_mem),
-    ("Join 2 tables",           pd_join_time,   sp_join_time,   pd_join_mem,   sp_join_mem),
-    ("Filter + sort + top-N",   pd_filter_time, sp_filter_time, pd_filter_mem, sp_filter_mem),
-]
-
-benchmark_results = []
-for name, pt, st, pm, sm in ops:
-    ratio = round(st / pt, 2) if pt > 0 else 0
-    faster = "Spark" if st < pt else "Pandas"
-    print(f"{name:<35} {pt:>10.3f} {st:>10.3f} {ratio:>11.2f}x {pm:>10.1f} {sm:>10.1f}")
-    benchmark_results.append({
-        "operation"       : name,
-        "pandas_sec"      : pt,
-        "spark_sec"       : st,
-        "ratio_spark_pandas": ratio,
-        "pandas_mb"       : pm,
-        "spark_mb"        : sm,
-        "faster"          : faster,
-    })
-
-print("=" * 75)
-print(f"Dataset: {len(df_pd)} rows | Machine: local[*]")
-
-# Save kết quả
-output = {
-    "dataset_rows"  : len(df_pd),
-    "dataset_cols"  : len(df_pd.columns),
-    "machine"       : "local[*] Spark",
-    "results"       : benchmark_results,
-    "conclusion"    : {
-        "spark_wins"  : [r["operation"] for r in benchmark_results if r["faster"] == "Spark"],
-        "pandas_wins" : [r["operation"] for r in benchmark_results if r["faster"] == "Pandas"],
-        "note"        : "Spark overhead cao hon pandas voi dataset nho. Loi the Spark ro rang khi scale len 10x+ dataset.",
-    }
-}
-
-with open("reports/benchmark_results.json", "w", encoding="utf-8") as f:
-    json.dump(output, f, ensure_ascii=False, indent=2)
-
-print()
-print("Saved to reports/benchmark_results.json")
+if __name__ == "__main__":
+    run_benchmark()

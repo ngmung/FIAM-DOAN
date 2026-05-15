@@ -1,0 +1,22 @@
+{
+  "model_name": "XGBoost",
+  "val_auc": 0.9871,
+  "test_auc": 0.9933,
+  "features": [
+    "late_ratio_1m",
+    "late_ratio_3m",
+    "late_ratio_6m",
+    "late_ratio_12m",
+    "avg_delay_3m",
+    "avg_delay_6m",
+    "collection_ratio",
+    "collection_ratio_3m",
+    "overdue_amt_3m",
+    "total_invoiced_3m",
+    "trend_late_1m_vs_3m",
+    "invoice_count"
+  ],
+  "label": "label_high_risk",
+  "train_rows": 11239,
+  "test_rows": 2417
+}

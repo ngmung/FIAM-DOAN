@@ -1,39 +1,15 @@
-import os
 import smtplib
-import secrets
-from pathlib import Path
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from services.db_service import get_env
 
 
-def load_env():
-    # FIX: load từ app/.env
-    env_path = Path(__file__).resolve().parent.parent / ".env"
-    env = {}
-
-    if not env_path.exists():
-        print("Không tìm thấy file .env")
-        return env
-
-    with open(env_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            env[key.strip()] = value.strip()
-
-    return env
-
-
-ENV = load_env()
-
-SMTP_HOST = ENV.get("SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT = int(ENV.get("SMTP_PORT", 587))
-SMTP_USER = ENV.get("SMTP_USER", "")
-SMTP_PASSWORD = ENV.get("SMTP_PASSWORD", "")
-SMTP_FROM_NAME = ENV.get("SMTP_FROM_NAME", "FIAM")
-APP_URL = ENV.get("APP_URL", "http://localhost:8501")
+SMTP_HOST = str(get_env("SMTP_HOST", "")).strip()
+SMTP_PORT = int(get_env("SMTP_PORT", "587"))
+SMTP_USER = str(get_env("SMTP_USER", "")).strip()
+SMTP_PASSWORD = str(get_env("SMTP_PASSWORD", "")).strip()
+SMTP_FROM_NAME = str(get_env("SMTP_FROM_NAME", "FIAM")).strip()
+APP_URL = str(get_env("APP_URL", "http://localhost:5173/login")).strip()
 
 
 def send_html_email(to_email, subject, html_body):
@@ -72,4 +48,23 @@ def send_company_approved_email(to_email, full_name="", company_name="FIAM"):
     <a href="{login_link}">Đăng nhập FIAM</a>
     """
 
+    return send_html_email(to_email, subject, html_body)
+
+
+def send_company_rejected_email(
+    to_email,
+    full_name="",
+    company_name="FIAM",
+    rejected_reason="",
+):
+    subject = "Yêu cầu đăng ký doanh nghiệp FIAM chưa được duyệt"
+    reason_html = (
+        f"<p><b>Lý do:</b> {rejected_reason}</p>" if str(rejected_reason or "").strip() else ""
+    )
+    html_body = f"""
+    <h2>Xin chào {full_name or to_email},</h2>
+    <p>Yêu cầu đăng ký doanh nghiệp <b>{company_name}</b> hiện chưa được duyệt.</p>
+    {reason_html}
+    <p>Bạn có thể cập nhật hồ sơ và đăng ký lại trên FIAM.</p>
+    """
     return send_html_email(to_email, subject, html_body)

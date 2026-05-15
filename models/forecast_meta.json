@@ -1,0 +1,23 @@
+{
+  "model_name": "GradientBoosting",
+  "test_mape": 0.0084,
+  "walkforward_mape": 0.0083,
+  "features": [
+    "revenue_lag_1",
+    "revenue_lag_2",
+    "revenue_lag_3",
+    "paid_lag_1",
+    "revenue_roll3",
+    "revenue_roll6",
+    "late_ratio",
+    "collection_ratio",
+    "overdue_amt",
+    "invoice_count",
+    "month_num",
+    "is_q4"
+  ],
+  "target": "target_next_revenue",
+  "next_month_forecast": 1276678174832.8184,
+  "train_months": 20,
+  "test_months": 6
+}

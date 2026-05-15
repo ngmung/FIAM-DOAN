@@ -185,28 +185,45 @@ def _load_benchmark_safe():
 
 def _model_values():
     """
-    Không chế model metric.
-    Chỉ coi model là hoạt động khi benchmark thật sự có AUC hoặc RMSE.
+    Đọc model metric từ:
+    1. benchmark_results.json (nếu có AUC/RMSE)
+    2. Metadata các file *.json trong thư mục models/ (fallback)
     """
     bench = _load_benchmark_safe()
 
-    if not bench:
-        return {
-            "has_model": False,
-            "risk_model": "—",
-            "auc": "—",
-            "forecast_model": "—",
-            "rmse": "—",
-            "explain_algo": "—",
-            "last_train": "Chưa huấn luyện",
-        }
+    # Thử đọc từ model metadata
+    try:
+        from utils import load_model_meta
+        meta = load_model_meta()
+    except Exception:
+        meta = {}
 
-    risk_model = bench.get("risk_model") or bench.get("model_name")
-    auc = bench.get("auc") or bench.get("AUC")
-    forecast_model = bench.get("forecast_model")
-    rmse = bench.get("rmse") or bench.get("RMSE")
-    explain_algo = bench.get("explain_algo") or bench.get("explainability")
-    last_train = bench.get("last_train") or bench.get("trained_at")
+    # Lấy AUC: ưu tiên benchmark, sau đó metadata
+    auc = bench.get("auc") or bench.get("AUC") or meta.get("auc")
+    rmse = bench.get("rmse") or bench.get("RMSE") or meta.get("rmse")
+
+    # Tên model
+    risk_model = (
+        bench.get("risk_model")
+        or bench.get("model_name")
+        or meta.get("risk_model_type")
+        or meta.get("risk_model_name")
+    )
+    forecast_model = bench.get("forecast_model") or meta.get("forecast_model")
+
+    # Thuật toán giải thích
+    explain_algo = (
+        bench.get("explain_algo")
+        or bench.get("explainability")
+        or meta.get("explain_algo")
+    )
+
+    # Thời gian train
+    last_train = (
+        bench.get("last_train")
+        or bench.get("trained_at")
+        or meta.get("last_train")
+    )
 
     has_real_metric = auc is not None or rmse is not None
 
@@ -221,16 +238,26 @@ def _model_values():
             "last_train": "Chưa huấn luyện",
         }
 
+    # Format AUC đẹp (3 chữ số thập phân)
+    if isinstance(auc, (int, float)):
+        auc_str = f"{auc:.3f}"
+    else:
+        auc_str = str(auc) if auc else "—"
+
+    if isinstance(rmse, (int, float)):
+        rmse_str = f"{rmse:.3f}"
+    else:
+        rmse_str = str(rmse) if rmse else "—"
+
     return {
         "has_model": True,
         "risk_model": risk_model or "—",
-        "auc": auc if auc is not None else "—",
+        "auc": auc_str,
         "forecast_model": forecast_model or "—",
-        "rmse": rmse if rmse is not None else "—",
+        "rmse": rmse_str,
         "explain_algo": explain_algo or "—",
-        "last_train": last_train or "Có benchmark",
+        "last_train": last_train or "Đã huấn luyện",
     }
-
 
 def _render_page_header(title, subtitle, last_update_str):
     _md(f"""

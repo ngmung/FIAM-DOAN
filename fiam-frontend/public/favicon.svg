@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="FIAM favicon">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#10b981"/>
+  <path d="M18 21l14-7 14 7-14 7-14-7z" fill="#ffffff"/>
+  <path d="M21 28l11 5.5L43 28" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 34l8 4 8-4" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

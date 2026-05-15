@@ -1,0 +1,366 @@
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800;900&display=swap');
+
+.fiam-register-page {
+  --teal: #0bbf8a;
+  --teal2: #09a878;
+  --teal3: #078a63;
+  --teal-light: #e6f9f3;
+  --text: #0a1f14;
+  --muted: #4d6b5e;
+  --border: #d4ece4;
+  --bg: #f2fbf7;
+  
+  font-family: 'Be Vietnam Pro', -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+}
+
+.fiam-register-page * {
+  box-sizing: border-box;
+}
+
+.fiam-register-page .reg-card {
+  background: white;
+  border-radius: 16px;
+  width: 100%;
+  max-width: 480px;
+  padding: 40px 48px;
+  box-shadow: 0 2px 24px rgba(11, 191, 138, .1);
+  border: 1px solid var(--border);
+}
+
+.fiam-register-page .logo-wrap {
+  text-align: center;
+  margin-bottom: 28px;
+}
+
+.fiam-register-page .logo-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fiam-register-page .logo-icon {
+  width: 48px;
+  height: 48px;
+  background: var(--teal);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(11, 191, 138, .3);
+}
+
+.fiam-register-page .logo-name {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--teal3);
+}
+
+.fiam-register-page .logo-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  text-align: center;
+}
+
+.fiam-register-page .form-title {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text);
+  text-align: center;
+  margin-bottom: 6px;
+}
+
+.fiam-register-page .form-sub {
+  font-size: 14px;
+  color: var(--muted);
+  text-align: center;
+  margin-bottom: 28px;
+}
+
+.fiam-register-page .err-box-submit {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 10px 13px;
+  font-size: 13px;
+  color: #dc2626;
+  margin-bottom: 16px;
+  text-align: center;
+}
+
+.fiam-register-page .field-row {
+  display: flex;
+  gap: 12px;
+}
+
+.fiam-register-page .field-row .field {
+  flex: 1;
+}
+
+.fiam-register-page .field {
+  margin-bottom: 14px;
+}
+
+.fiam-register-page .field label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #374151;
+  display: block;
+  margin-bottom: 5px;
+}
+
+.fiam-register-page .input-wrap {
+  position: relative;
+}
+
+.fiam-register-page .field input {
+  width: 100%;
+  height: 52px;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  padding: 0 16px;
+  font-size: 14px;
+  color: var(--text);
+  background: white;
+  outline: none;
+  transition: border-color .2s, box-shadow .2s;
+  font-family: inherit;
+}
+
+.fiam-register-page .field input:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(11, 191, 138, .1);
+}
+
+.fiam-register-page .field input::placeholder {
+  color: #a8c4ba;
+}
+
+.fiam-register-page .field input.is-error {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, .08);
+}
+
+.fiam-register-page .field input.is-success {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(11, 191, 138, .06);
+}
+
+.fiam-register-page .field-msg {
+  font-size: 12px;
+  margin-top: 5px;
+  min-height: 16px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transition: all .2s;
+}
+
+.fiam-register-page .field-msg.err {
+  color: #ef4444;
+}
+
+.fiam-register-page .field-msg.ok {
+  color: var(--teal3);
+}
+
+.fiam-register-page .pass-eye {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  cursor: pointer;
+  color: #8bbfaa;
+  font-size: 18px;
+  user-select: none;
+  pointer-events: all;
+}
+
+.fiam-register-page .pass-rules {
+  overflow: hidden;
+  max-height: 0;
+  transition: max-height .3s ease, opacity .3s ease;
+  opacity: 0;
+}
+
+.fiam-register-page .pass-rules.show {
+  max-height: 140px;
+  opacity: 1;
+}
+
+.fiam-register-page .pass-rules-inner {
+  background: var(--teal-light);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-top: 6px;
+  margin-bottom: 2px;
+}
+
+.fiam-register-page .pass-rules-title {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .4px;
+  margin-bottom: 7px;
+}
+
+.fiam-register-page .pass-rule {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+  transition: color .2s;
+}
+
+.fiam-register-page .pass-rule:last-child {
+  margin-bottom: 0;
+}
+
+.fiam-register-page .pass-rule .r-icon {
+  font-size: 11px;
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.fiam-register-page .pass-rule.pass {
+  color: var(--teal3);
+}
+
+.fiam-register-page .pass-rule.fail {
+  color: #ef4444;
+}
+
+.fiam-register-page .policy {
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  margin-bottom: 18px;
+}
+
+.fiam-register-page .policy a {
+  color: var(--teal);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.fiam-register-page .btn-submit-reg {
+  width: 100%;
+  height: 52px;
+  background: linear-gradient(135deg, var(--teal3), var(--teal));
+  border: none;
+  border-radius: 8px;
+  color: white;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: not-allowed;
+  transition: all .2s;
+  margin-bottom: 18px;
+  box-shadow: 0 4px 12px rgba(11, 191, 138, .2);
+  opacity: .55;
+  font-family: inherit;
+}
+
+.fiam-register-page .btn-submit-reg.ready {
+  opacity: 1;
+  cursor: pointer;
+}
+
+.fiam-register-page .btn-submit-reg.ready:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px rgba(11, 191, 138, .35);
+}
+
+.fiam-register-page .btn-submit-reg.ready:active {
+  transform: translateY(0);
+}
+
+.fiam-register-page .btn-submit-reg:disabled {
+  cursor: not-allowed;
+}
+
+.fiam-register-page .login-link {
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 24px;
+}
+
+.fiam-register-page .login-link a {
+  color: var(--teal);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.fiam-register-page .divider-reg {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.fiam-register-page .divider-reg hr {
+  flex: 1;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.fiam-register-page .divider-reg span {
+  font-size: 13px;
+  color: #8bbfaa;
+  white-space: nowrap;
+}
+
+.fiam-register-page .social-row-reg {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+}
+
+.fiam-register-page .social-btn-reg {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all .2s;
+  background: white;
+  text-decoration: none;
+}
+
+.fiam-register-page .social-btn-reg:hover {
+  border-color: var(--teal);
+  box-shadow: 0 2px 8px rgba(11, 191, 138, .15);
+  transform: translateY(-2px);
+}
+
+.fiam-register-page .footer-links-reg {
+  text-align: center;
+  margin-top: 20px;
+  font-size: 12px;
+  color: #8bbfaa;
+}
+
+.fiam-register-page .footer-links-reg a {
+  color: #8bbfaa;
+  text-decoration: none;
+  margin: 0 8px;
+}
+
+.fiam-register-page .footer-links-reg a:hover {
+  color: var(--teal);
+}

@@ -21,6 +21,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+if str(get_env("LEGACY_STREAMLIT_ENABLED", "false")).lower() not in ("1", "true", "yes"):
+    st.warning("Legacy Streamlit app is disabled. Use React frontend + Flask API as the primary path.")
+    st.stop()
+
 
 # ═══════════════════════════════════════════════════════════
 # INVITE TOKEN
@@ -36,6 +40,44 @@ if "invite_token" in query_params:
 # ═══════════════════════════════════════════════════════════
 # LOGIN TOKEN FROM BACKEND
 # ═══════════════════════════════════════════════════════════
+def _load_company_dict(cursor, company_id: str) -> dict:
+    """Load full company dict (including company_type) from DB by id."""
+    if not company_id:
+        return {}
+    cursor.execute(
+        """
+        SELECT id, name, tax, city, industry, email, phone, status,
+               COALESCE(company_type, 'client') AS company_type,
+               owner_user_id
+        FROM companies
+        WHERE id = %s
+        LIMIT 1
+        """,
+        (str(company_id).strip(),),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else {}
+
+
+def _resolve_owner_company_name(cursor, company_row: dict) -> str:
+    """For a client company, return the name of the owner company (same owner_user_id, type='owner')."""
+    if not company_row or company_row.get("company_type") != "client":
+        return ""
+    owner_uid = company_row.get("owner_user_id")
+    if not owner_uid:
+        return ""
+    cursor.execute(
+        """
+        SELECT name FROM companies
+        WHERE owner_user_id = %s AND COALESCE(company_type,'client') = 'owner'
+        LIMIT 1
+        """,
+        (owner_uid,),
+    )
+    row = cursor.fetchone()
+    return row["name"] if row else ""
+
+
 def restore_session_from_login_token():
     token = st.query_params.get("token")
 
@@ -49,7 +91,7 @@ def restore_session_from_login_token():
         cursor = conn.cursor(dictionary=True)
 
         cursor.execute("""
-            SELECT 
+            SELECT
                 ls.token,
                 ls.user_id,
                 ls.username,
@@ -77,18 +119,24 @@ def restore_session_from_login_token():
             st.error("Tài khoản chưa được kích hoạt hoặc đã bị khóa.")
             st.stop()
 
-        st.session_state["logged_in"] = True
-        st.session_state["step"] = "main"
+        # Load full company dict so company_type is available immediately
+        company_dict = _load_company_dict(cursor, session.get("company_id"))
+        owner_co_name = _resolve_owner_company_name(cursor, company_dict)
 
-        st.session_state["login_token"] = session["token"]
-        st.session_state["user_id"] = session["user_id"]
-        st.session_state["username"] = session["username"]
-        st.session_state["role"] = session["role"]
-        st.session_state["company_id"] = session["company_id"]
-
-        st.session_state["name"] = session.get("full_name") or session["username"]
-        st.session_state["email"] = session.get("email")
-        st.session_state["initials"] = session.get("initials") or session["username"][:2].upper()
+        st.session_state["logged_in"]          = True
+        st.session_state["step"]               = "main"
+        st.session_state["login_token"]        = session["token"]
+        st.session_state["user_id"]            = session["user_id"]
+        st.session_state["username"]           = session["username"]
+        st.session_state["role"]               = session["role"]
+        st.session_state["company_id"]         = session["company_id"]
+        st.session_state["company"]            = company_dict
+        st.session_state["owner_company_name"] = owner_co_name
+        st.session_state["name"]               = session.get("full_name") or session["username"]
+        st.session_state["email"]              = session.get("email")
+        st.session_state["initials"]           = (
+            session.get("initials") or session["username"][:2].upper()
+        )
 
         st.query_params.clear()
         st.rerun()
@@ -130,13 +178,23 @@ DEFAULT_PAGE_BY_ROLE = {
 username = st.session_state.get("username", "")
 
 ROLE_LABELS = {
-    "SuperAdmin": "God Mode",
-    "CompanyAdmin": "Admin công ty",
-    "Accountant": "Kế toán",
-    "Manager": "Quản lý",
+    "SuperAdmin":   "God Mode",
+    "CompanyAdmin": "Quản trị viên Workspace",
+    "Accountant":   "Kế toán",
+    "Manager":      "Quản lý",
 }
 
-role_display = ROLE_LABELS.get(role, role)
+# role_display: differentiate owner vs client for CompanyAdmin
+_rd_co_type = (
+    st.session_state.get("company", {}).get("company_type", "client")
+    if isinstance(st.session_state.get("company"), dict) else "client"
+)
+if role == "CompanyAdmin" and _rd_co_type == "client":
+    role_display = "Admin khách hàng"
+elif role == "CompanyAdmin":
+    role_display = "Quản trị viên Workspace"
+else:
+    role_display = ROLE_LABELS.get(role, role)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -192,6 +250,26 @@ def get_pending_users():
 
         return cursor.fetchall()
 
+    finally:
+        conn.close()
+
+
+@st.cache_data(ttl=60)
+def get_user_companies(user_id):
+    conn = get_connection()
+    if not conn:
+        return []
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT c.id, c.name, c.industry, c.city,
+                   COALESCE(c.company_type, 'client') AS company_type
+            FROM companies c
+            JOIN user_companies uc ON c.id = uc.company_id
+            WHERE uc.user_id = %s AND c.status = 'active'
+            ORDER BY c.company_type DESC, c.name ASC
+        """, (user_id,))
+        return cursor.fetchall()
     finally:
         conn.close()
 
@@ -518,6 +596,170 @@ st.markdown("""
     letter-spacing: 0.08em;
     margin: 14px 0 8px;
 }
+
+/* Company switcher chip — LEFT side of topbar */
+.company-topbar-wrap + div {
+    position: fixed !important;
+    top: 14px !important;
+    left: 268px !important;
+    z-index: 9998 !important;
+    width: auto !important;
+    max-width: 280px !important;
+}
+.company-topbar-wrap + div .stButton > button {
+    background: #ffffff !important;
+    border: 1px solid #e2e8f0 !important;
+    color: #0f172a !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    padding: 0 16px !important;
+    border-radius: 10px !important;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.08) !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    white-space: nowrap !important;
+    letter-spacing: 0 !important;
+}
+.company-topbar-wrap + div .stButton > button:hover {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+}
+.company-static-chip {
+    position: fixed;
+    top: 14px;
+    left: 268px;
+    z-index: 9998;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: white;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 9px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.08);
+    pointer-events: none;
+}
+
+/* Topbar right action buttons */
+.top-actions-wrap + div {
+    position: fixed !important;
+    top: 14px !important;
+    right: 28px !important;
+    z-index: 9999 !important;
+    width: 220px !important;
+}
+.top-actions-wrap + div [data-testid="stHorizontalBlock"] {
+    gap: 6px !important;
+    justify-content: flex-end !important;
+}
+.top-actions-wrap + div .stButton > button {
+    background: #ffffff !important;
+    border: 1px solid #e2e8f0 !important;
+    color: #0f172a !important;
+    width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    padding: 0 !important;
+    border-radius: 11px !important;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.08) !important;
+    font-size: 15px !important;
+    font-weight: 700 !important;
+}
+.top-actions-wrap + div .stButton > button:hover {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    transform: none !important;
+}
+.top-actions-wrap + div .stButton > button p {
+    font-size: 15px !important;
+    margin: 0 !important;
+}
+
+/* ── Company switcher panel ──────────────────────────────── */
+.switcher-panel {
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 16px;
+    margin-bottom: 18px;
+    box-shadow: 0 10px 28px rgba(15,23,42,0.08);
+    border: 1px solid #e2e8f0;
+    max-width: 340px;
+}
+.sw-section-label {
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: #94a3b8;
+    padding: 8px 4px 4px;
+}
+.sw-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background .12s;
+}
+.sw-item:hover { background: #f8fafc; }
+.sw-item.active { background: #f0fdf4; }
+.sw-item-icon {
+    width: 32px; height: 32px;
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 800; flex-shrink: 0;
+}
+.sw-item-icon.owner { background: #d1fae5; color: #065f46; }
+.sw-item-icon.client { background: #ede9fe; color: #4338ca; }
+.sw-item-body { flex: 1; min-width: 0; }
+.sw-item-name {
+    font-size: 13px; font-weight: 700; color: #0f172a;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sw-item-meta { font-size: 11px; color: #64748b; margin-top: 1px; }
+.sw-item-check { font-size: 13px; color: #0d9373; font-weight: 900; }
+
+/* ── Workspace context strip (persistent when in CLIENT) ─── */
+.ws-context-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 16px;
+    border-radius: 10px;
+    margin-bottom: 16px;
+    font-size: 13px;
+    border: 1px solid;
+}
+.ws-context-strip.client {
+    background: #eef2ff;
+    border-color: #c7d2fe;
+    color: #3730a3;
+}
+.ws-context-strip.owner {
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+    color: #065f46;
+}
+.ws-strip-icon { font-size: 16px; flex-shrink: 0; }
+.ws-strip-body { flex: 1; }
+.ws-strip-title { font-weight: 800; font-size: 13px; }
+.ws-strip-meta { font-size: 11px; opacity: .7; margin-top: 1px; }
+.ws-strip-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* ── Sidebar chrome — CLIENT mode overrides accent color ─── */
+[data-ws-mode="client"] section[data-testid="stSidebar"] .sb-brand-name {
+    color: #818cf8 !important;
+}
+[data-ws-mode="client"] section[data-testid="stSidebar"] .sb-company-ctx {
+    border-color: rgba(99,102,241,0.45) !important;
+}
+[data-ws-mode="client"] section[data-testid="stSidebar"] .sb-ctx-label span {
+    background: #4338ca !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -534,18 +776,190 @@ if st.session_state.get("_current_page") != page:
 # ═══════════════════════════════════════════════════════════
 # SESSION STATE
 # ═══════════════════════════════════════════════════════════
-for key in ["show_search", "show_notif", "show_quick", "show_user_menu"]:
+for key in ["show_search", "show_notif", "show_quick", "show_user_menu", "show_company_switcher"]:
     if key not in st.session_state:
         st.session_state[key] = False
 
-
-pending_users = get_pending_users()
+# Pending users only relevant for SuperAdmin
+if role == "SuperAdmin":
+    pending_users = get_pending_users()
+else:
+    pending_users = []
 pending_count = len(pending_users)
 
 high_risk_alerts = get_high_risk_alerts(limit=5)
 risk_alert_count = 0 if high_risk_alerts.empty else len(high_risk_alerts)
 
-total_alerts = pending_count + risk_alert_count
+# Non-SA only see risk alerts (their own company), not platform-wide pending users
+total_alerts = (pending_count + risk_alert_count) if role == "SuperAdmin" else risk_alert_count
+
+
+# ═══════════════════════════════════════════════════════════
+# TOPBAR LEFT — COMPANY CHIP / SWITCHER
+# ═══════════════════════════════════════════════════════════
+_company = st.session_state.get("company", {})
+_company_name = _company.get("name", "") if isinstance(_company, dict) else ""
+_user_id = st.session_state.get("user_id")
+
+if role != "SuperAdmin" and _company_name:
+    _user_companies = get_user_companies(_user_id) if _user_id else []
+    _is_multi = len(_user_companies) > 1
+
+    _co_type = st.session_state.get("company", {})
+    _co_type = _co_type.get("company_type", "client") if isinstance(_co_type, dict) else "client"
+    _co_icon = "🏠" if _co_type == "owner" else "🏢"
+    _co_tag  = " · Nội bộ" if _co_type == "owner" else " · Khách hàng"
+    if _is_multi:
+        st.markdown('<div class="company-topbar-wrap"></div>', unsafe_allow_html=True)
+        _chip_label = f"{_co_icon}  {_company_name[:20]}{'…' if len(_company_name) > 20 else ''}{_co_tag}  ▾"
+        if st.button(_chip_label, key="btn_company_switch"):
+            st.session_state.show_company_switcher = not st.session_state.show_company_switcher
+            st.session_state.show_search = False
+            st.session_state.show_notif = False
+            st.session_state.show_quick = False
+            st.session_state.show_user_menu = False
+            st.rerun()
+    else:
+        _short = _company_name[:26] + ("…" if len(_company_name) > 26 else "")
+        st.markdown(
+            f'<div class="company-static-chip">{_co_icon}&nbsp; {_short}{_co_tag}</div>',
+            unsafe_allow_html=True,
+        )
+
+
+# ═══════════════════════════════════════════════════════════
+# TOPBAR RIGHT — ACTION BUTTONS
+# ═══════════════════════════════════════════════════════════
+st.markdown('<div class="top-actions-wrap"></div>', unsafe_allow_html=True)
+_tb1, _tb2, _tb3, _tb4 = st.columns([1, 1, 1, 1])
+
+with _tb1:
+    if st.button("🔍", key="btn_search_toggle", help="Tìm kiếm"):
+        st.session_state.show_search = not st.session_state.show_search
+        st.session_state.show_notif = False
+        st.session_state.show_quick = False
+        st.session_state.show_user_menu = False
+        st.session_state.show_company_switcher = False
+        st.rerun()
+
+with _tb2:
+    _notif_badge = f"🔔" if total_alerts == 0 else f"🔔{total_alerts}"
+    if st.button(_notif_badge, key="btn_notif_toggle", help="Thông báo"):
+        st.session_state.show_notif = not st.session_state.show_notif
+        st.session_state.show_search = False
+        st.session_state.show_quick = False
+        st.session_state.show_user_menu = False
+        st.session_state.show_company_switcher = False
+        st.rerun()
+
+with _tb3:
+    if st.button("⚡", key="btn_quick_toggle", help="Quick Actions"):
+        st.session_state.show_quick = not st.session_state.show_quick
+        st.session_state.show_search = False
+        st.session_state.show_notif = False
+        st.session_state.show_user_menu = False
+        st.session_state.show_company_switcher = False
+        st.rerun()
+
+with _tb4:
+    if st.button(initials, key="btn_user_toggle", help=name):
+        st.session_state.show_user_menu = not st.session_state.show_user_menu
+        st.session_state.show_search = False
+        st.session_state.show_notif = False
+        st.session_state.show_quick = False
+        st.session_state.show_company_switcher = False
+        st.rerun()
+
+
+# ═══════════════════════════════════════════════════════════
+# COMPANY SWITCHER PANEL — grouped hierarchy
+# ═══════════════════════════════════════════════════════════
+if st.session_state.get("show_company_switcher") and role != "SuperAdmin":
+    _sw_companies = get_user_companies(_user_id) if _user_id else []
+    if _sw_companies:
+        # Split into owner and clients; owner always first
+        _sw_owner   = [c for c in _sw_companies if c.get("company_type") == "owner"]
+        _sw_clients = [c for c in _sw_companies if c.get("company_type") != "owner"]
+        _cur_cid    = str(st.session_state.get("company_id", ""))
+        # Resolve owner_name once so we can set it on switch
+        _owner_name_for_session = _sw_owner[0]["name"] if _sw_owner else ""
+
+        st.markdown('<div class="switcher-panel">', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="panel-head" style="margin-bottom:8px;">Chuyển workspace</div>',
+            unsafe_allow_html=True,
+        )
+
+        def _do_switch(target_co: dict):
+            """Persist company switch to session + DB."""
+            st.session_state["company_id"] = target_co["id"]
+            st.session_state["company"]    = target_co
+            # Track owner name so sidebar badge can show "Quản lý bởi"
+            if target_co.get("company_type") == "client":
+                st.session_state["owner_company_name"] = _owner_name_for_session
+            else:
+                st.session_state["owner_company_name"] = ""
+            # Clear per-context dismissed banners on every company switch
+            st.session_state.pop("ctx_banner_dismissed_owner",  None)
+            st.session_state.pop("ctx_banner_dismissed_client", None)
+            try:
+                _sw_conn = get_connection()
+                if _sw_conn:
+                    _sw_cur = _sw_conn.cursor()
+                    _sw_cur.execute(
+                        "UPDATE login_sessions SET company_id = %s WHERE token = %s",
+                        (target_co["id"], st.session_state.get("login_token")),
+                    )
+                    _sw_conn.commit()
+                    _sw_conn.close()
+            except Exception:
+                pass
+            log_action(username, "SWITCH_COMPANY", target_co["name"])
+            st.session_state.show_company_switcher = False
+
+        # ── OWNER group ──
+        if _sw_owner:
+            st.markdown(
+                '<div class="sw-section-label">🏠 Không gian của tôi</div>',
+                unsafe_allow_html=True,
+            )
+            for _co in _sw_owner:
+                _is_cur = str(_co["id"]) == _cur_cid
+                _label  = f"{'✓ ' if _is_cur else ''}{_co['name']}"
+                if st.button(_label, key=f"sw_co_{_co['id']}", use_container_width=True,
+                             type="primary" if _is_cur else "secondary"):
+                    if not _is_cur:
+                        _do_switch(_co)
+                    else:
+                        st.session_state.show_company_switcher = False
+                    st.rerun()
+
+        # ── CLIENT group ──
+        if _sw_clients:
+            _client_label = f"🏢 Công ty khách hàng ({len(_sw_clients)})"
+            st.markdown(
+                f'<div class="sw-section-label" style="margin-top:10px;">{_client_label}</div>',
+                unsafe_allow_html=True,
+            )
+            for _co in _sw_clients:
+                _is_cur = str(_co["id"]) == _cur_cid
+                _label  = f"{'✓ ' if _is_cur else ''}{_co['name']}"
+                if st.button(_label, key=f"sw_co_{_co['id']}", use_container_width=True,
+                             type="primary" if _is_cur else "secondary"):
+                    if not _is_cur:
+                        _do_switch(_co)
+                    else:
+                        st.session_state.show_company_switcher = False
+                    st.rerun()
+
+        if not _sw_clients:
+            st.markdown(
+                '<div style="font-size:11px;color:#94a3b8;padding:8px 4px;">'
+                'Chưa có công ty khách hàng. Tạo mới trong <b>Công ty khách hàng</b>.</div>',
+                unsafe_allow_html=True,
+            )
+
+        st.markdown("</div>", unsafe_allow_html=True)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -563,9 +977,7 @@ if st.session_state.show_search:
     )
 
     if query:
-        companies_data, users_data = get_search_data()
-
-        pages_db = [
+        _sa_pages_db = [
             {"title": "🏠 Tổng quan", "desc": "Risk Intelligence Dashboard"},
             {"title": "📈 Phân tích doanh thu", "desc": "Forecast + AI insights"},
             {"title": "⚠️ Rủi ro khách hàng", "desc": "Risk score + SHAP"},
@@ -576,13 +988,28 @@ if st.session_state.show_search:
             {"title": "🌐 Công ty", "desc": "Manage companies"},
             {"title": "👥 Người dùng", "desc": "Manage users"},
             {"title": "🔐 Phân quyền", "desc": "Role permissions"},
-            {"title": "⚙️ Spark Jobs", "desc": "Pipeline jobs"},
-            {"title": "🧠 Model Registry", "desc": "ML models"},
-            {"title": "📦 Data Pipeline", "desc": "Bronze/Silver/Gold"},
-            {"title": "🔒 Bảo mật", "desc": "Security settings"},
             {"title": "📋 Audit Log", "desc": "Activity log"},
             {"title": "🚨 Cảnh báo", "desc": "System alerts"},
         ]
+        _ca_pages_db = [
+            {"title": "🏠 Tổng quan", "desc": "AI Command Center"},
+            {"title": "📤 Upload dữ liệu", "desc": "Tải lên dữ liệu kế toán"},
+            {"title": "⚙️ Trạng thái xử lý", "desc": "Theo dõi pipeline ETL"},
+            {"title": "📋 Công nợ", "desc": "Danh sách công nợ"},
+            {"title": "⚠️ Rủi ro khách hàng", "desc": "Risk score + SHAP"},
+            {"title": "📈 Dự báo doanh thu", "desc": "Dự báo dòng tiền 30–90 ngày"},
+            {"title": "🤖 AI Insights", "desc": "Phân tích tự động từ AI"},
+            {"title": "📄 Báo cáo", "desc": "Xuất Excel/PDF báo cáo"},
+            {"title": "👥 Nhân viên", "desc": "Mời và quản lý nhân viên"},
+            {"title": "🏢 Cấu hình công ty", "desc": "Thông tin công ty"},
+        ]
+
+        if role == "SuperAdmin":
+            pages_db = _sa_pages_db
+            companies_data, users_data = get_search_data()
+        else:
+            pages_db = _ca_pages_db
+            companies_data, users_data = [], []
 
         matched_pages = [
             p for p in pages_db
@@ -705,45 +1132,64 @@ if st.session_state.show_quick:
 # NOTIFICATION PANEL
 # ═══════════════════════════════════════════════════════════
 if st.session_state.show_notif:
+    _notif_company = st.session_state.get("company", {})
+    _notif_co_name = _notif_company.get("name", "") if isinstance(_notif_company, dict) else ""
+    _notif_head = (
+        f"🔔 Thông báo"
+        if role == "SuperAdmin"
+        else f"🔔 [{_notif_co_name}]" if _notif_co_name else "🔔 Thông báo"
+    )
+    _badge_html = (
+        f'<span style="margin-left:auto;background:#dc2626;color:white;font-size:10px;padding:2px 8px;border-radius:999px;">{total_alerts}</span>'
+        if total_alerts > 0
+        else ""
+    )
+
     st.markdown('<div class="notif-panel">', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="panel-head">🔔 Thông báo <span style="margin-left:auto;background:#dc2626;color:white;font-size:10px;padding:2px 8px;border-radius:999px;">{total_alerts}</span></div>',
+        f'<div class="panel-head">{_notif_head} {_badge_html}</div>',
         unsafe_allow_html=True,
     )
 
-    if pending_users:
-        st.markdown(
-            f'<div class="mini-section-title">User chờ duyệt ({len(pending_users)})</div>',
-            unsafe_allow_html=True,
-        )
-
-        for u in pending_users[:5]:
-            time_str = u["created_at"].strftime("%d/%m %H:%M") if u.get("created_at") else ""
-
-            st.markdown(f"""
-            <div class="notif-item">
-                <div class="notif-dot"></div>
-                <div style="flex:1;">
-                    <div class="notif-title">📝 {u["full_name"]} đăng ký</div>
-                    <div class="notif-desc">@{u["username"]} · {u["email"]}</div>
-                    <div class="notif-time">{time_str} · Vào <b>Người dùng</b></div>
+    # Pending users — SuperAdmin only
+    if role == "SuperAdmin":
+        if pending_users:
+            st.markdown(
+                f'<div class="mini-section-title">User chờ duyệt ({len(pending_users)})</div>',
+                unsafe_allow_html=True,
+            )
+            for u in pending_users[:5]:
+                time_str = u["created_at"].strftime("%d/%m %H:%M") if u.get("created_at") else ""
+                st.markdown(f"""
+                <div class="notif-item">
+                    <div class="notif-dot"></div>
+                    <div style="flex:1;">
+                        <div class="notif-title">📝 {u["full_name"]} đăng ký</div>
+                        <div class="notif-desc">@{u["username"]} · {u["email"]}</div>
+                        <div class="notif-time">{time_str} · Vào <b>Người dùng</b></div>
+                    </div>
                 </div>
-            </div>
-            """, unsafe_allow_html=True)
-    else:
-        st.markdown(
-            '<div style="padding:12px;text-align:center;color:#64748b;font-size:12px;">Không có user chờ duyệt</div>',
-            unsafe_allow_html=True,
-        )
+                """, unsafe_allow_html=True)
+        else:
+            st.markdown(
+                '<div style="padding:12px;text-align:center;color:#64748b;font-size:12px;">Không có user chờ duyệt</div>',
+                unsafe_allow_html=True,
+            )
 
+    # High-risk alerts — all roles (scoped to their company data)
+    _risk_section_title = (
+        f"Risk Score cao ({risk_alert_count})"
+        if role == "SuperAdmin"
+        else f"Khách hàng rủi ro cao ({risk_alert_count})"
+    )
     st.markdown(
-        f'<div class="mini-section-title">Risk Score cao ({risk_alert_count})</div>',
+        f'<div class="mini-section-title">{_risk_section_title}</div>',
         unsafe_allow_html=True,
     )
 
     if high_risk_alerts.empty:
         st.markdown(
-            '<div style="padding:12px;text-align:center;color:#64748b;font-size:12px;">Chưa có dữ liệu risk hoặc không có khách hàng risk cao</div>',
+            '<div style="padding:12px;text-align:center;color:#64748b;font-size:12px;">Không có khách hàng rủi ro cao hoặc chưa có dữ liệu</div>',
             unsafe_allow_html=True,
         )
     else:
@@ -751,14 +1197,13 @@ if st.session_state.show_notif:
             customer_id = row.get("customer_id", "—")
             risk_score = row.get("risk_score_100", 0)
             collection_gap = row.get("collection_gap", 0)
-
             st.markdown(f"""
             <div class="notif-item urgent">
                 <div class="notif-dot urgent"></div>
                 <div style="flex:1;">
                     <div class="notif-title">⚠️ Khách hàng {customer_id}</div>
                     <div class="notif-desc">Risk score {risk_score:.0f} · Công nợ {collection_gap:,.0f}</div>
-                    <div class="notif-time">Dữ liệu mới nhất · Vào <b>Rủi ro khách hàng</b></div>
+                    <div class="notif-time">Dữ liệu mới nhất · Xem <b>Rủi ro khách hàng</b></div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -812,6 +1257,86 @@ if st.session_state.show_user_menu:
             log_action(username, "LOGOUT", "Đăng xuất từ topbar")
             st.session_state.clear()
             st.rerun()
+
+
+# ═══════════════════════════════════════════════════════════
+# WORKSPACE CONTEXT — inject CSS chrome + persistent strip
+# ═══════════════════════════════════════════════════════════
+_ws_company     = st.session_state.get("company", {})
+_ws_type        = _ws_company.get("company_type", "client") if isinstance(_ws_company, dict) else "client"
+_ws_name        = _ws_company.get("name", "") if isinstance(_ws_company, dict) else ""
+_owner_name     = st.session_state.get("owner_company_name", "")  # populated at login (see note below)
+
+if role not in ("SuperAdmin",) and _ws_name:
+    # ── 1. Inject CSS data-attribute on <body> so sidebar chrome flips ──
+    _ws_accent = "#0d9373" if _ws_type == "owner" else "#6366f1"
+    st.markdown(f"""
+    <script>
+    document.body.setAttribute('data-ws-mode', '{_ws_type}');
+    </script>
+    <style>
+    /* Dynamic accent based on workspace type */
+    section[data-testid="stSidebar"] .sb-brand-name {{
+        color: {_ws_accent} !important;
+    }}
+    section[data-testid="stSidebar"] .sb-company-ctx {{
+        border-left: 3px solid {_ws_accent} !important;
+    }}
+    </style>
+    """, unsafe_allow_html=True)
+
+    # ── 2. Persistent context strip (always visible, non-dismissable for client) ──
+    if _ws_type == "client":
+        _managed_by = f" · Quản lý bởi: <b>{_owner_name}</b>" if _owner_name else ""
+        _strip_cols = st.columns([8, 2])
+        with _strip_cols[0]:
+            st.markdown(f"""
+            <div class="ws-context-strip client">
+                <div class="ws-strip-icon">🏢</div>
+                <div class="ws-strip-body">
+                    <div class="ws-strip-title">Đang xem: {_ws_name}</div>
+                    <div class="ws-strip-meta">Workspace khách hàng{_managed_by}</div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+        with _strip_cols[1]:
+            if st.button("← Về Hub nội bộ", key="btn_back_to_hub", use_container_width=True):
+                _all_cos  = get_user_companies(st.session_state.get("user_id"))
+                _owner_co = next((c for c in _all_cos if c.get("company_type") == "owner"), None)
+                if _owner_co:
+                    st.session_state["company_id"]         = _owner_co["id"]
+                    st.session_state["company"]            = _owner_co
+                    st.session_state["owner_company_name"] = ""
+                    # Clear per-context dismissed banners so they show fresh in the new context
+                    st.session_state.pop("ctx_banner_dismissed_owner",  None)
+                    st.session_state.pop("ctx_banner_dismissed_client", None)
+                    try:
+                        _hub_conn = get_connection()
+                        if _hub_conn:
+                            _hub_cur = _hub_conn.cursor()
+                            _hub_cur.execute(
+                                "UPDATE login_sessions SET company_id = %s WHERE token = %s",
+                                (_owner_co["id"], st.session_state.get("login_token")),
+                            )
+                            _hub_conn.commit()
+                            _hub_conn.close()
+                    except Exception:
+                        pass
+                    st.session_state.show_company_switcher = False
+                    log_action(username, "SWITCH_COMPANY", _owner_co["name"])
+                    st.rerun()
+                else:
+                    st.toast("Không tìm thấy workspace nội bộ", icon="⚠️")
+    else:
+        # Owner: subtle indicator only, not a banner
+        st.markdown(f"""
+        <div class="ws-context-strip owner" style="padding:6px 14px;">
+            <div class="ws-strip-icon">🏠</div>
+            <div class="ws-strip-body">
+                <div class="ws-strip-title" style="font-size:12px;">Không gian làm việc nội bộ — {_ws_name}</div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
 
 
 # ═══════════════════════════════════════════════════════════

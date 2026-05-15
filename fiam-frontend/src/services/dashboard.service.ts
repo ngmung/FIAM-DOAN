@@ -1,0 +1,333 @@
+// ═══════════════════════════════════════════════════════════
+// FILE: fiam-frontend/src/services/dashboard.service.ts
+// REPLACE TOÀN BỘ FILE
+// ═══════════════════════════════════════════════════════════
+
+import apiClient from "@/lib/axios"
+import type {
+  ApiResponse,
+  MartMeta,
+  KPIData,
+  DebtTrendPoint,
+  TopRiskCustomer,
+  DebtDistributionResponse,
+  AlertItem,
+  TaskItem,
+  TaskPatchResult,
+  AIInsight,
+  CashflowForecastData,
+  CopilotResponse,
+  RiskExplainResponse,
+  SimulationResponse,
+  SimulationInputs,
+  TimelineEvent,
+  DashboardNotification,
+  RiskCustomerMartRow,
+  CustomerPaymentMonthRow,
+  ReceivableStatePatchResult,
+  ReceivableCollectionResult,
+  ReminderCalendarData,
+  CustomerDirectoryData,
+  ReceivablesOverviewData,
+  AIActionAuditItem,
+} from "@/types/dashboard"
+
+/** Bắt ok=false hoặc thiếu data — tránh React Query coi là success với kpi = undefined. */
+function unwrapApi<T>(body: ApiResponse<T>, label: string): T {
+  if (!body || typeof body !== "object" || !("ok" in body)) {
+    throw new Error(`${label}: phản hồi không đúng định dạng`)
+  }
+  if (!body.ok) {
+    throw new Error(body.message ?? `${label}: thất bại`)
+  }
+  if (body.data === undefined || body.data === null) {
+    throw new Error(body.message ?? `${label}: thiếu trường data`)
+  }
+  return body.data
+}
+
+export const dashboardService = {
+  async getRiskCustomers(): Promise<RiskCustomerMartRow[]> {
+    const { data } = await apiClient.get<ApiResponse<RiskCustomerMartRow[]>>(
+      "/dashboard/risk-customers"
+    )
+    return unwrapApi(data, "risk-customers")
+  },
+
+  async getCustomerDirectory(): Promise<CustomerDirectoryData> {
+    const { data } = await apiClient.get<ApiResponse<CustomerDirectoryData>>(
+      "/dashboard/customer-directory"
+    )
+    return unwrapApi(data, "customer-directory")
+  },
+
+  async patchReceivableState(payload: {
+    customer_id: string
+    status?: string
+    assignee?: string
+  }): Promise<ReceivableStatePatchResult> {
+    const { data } = await apiClient.patch<ApiResponse<ReceivableStatePatchResult>>(
+      "/dashboard/receivables/state",
+      payload
+    )
+    return unwrapApi(data, "receivables/state")
+  },
+
+  async collectReceivablePayment(payload: {
+    task_id?: string
+    customer_id?: string
+    customer_name?: string
+    amount_vnd: number
+    note?: string
+    paid_at?: string
+  }): Promise<ReceivableCollectionResult> {
+    const { data } = await apiClient.post<ApiResponse<ReceivableCollectionResult>>(
+      "/dashboard/receivables/collect",
+      payload
+    )
+    return unwrapApi(data, "receivables/collect")
+  },
+
+  async getCustomerPayments(customerId: string): Promise<CustomerPaymentMonthRow[]> {
+    const enc = encodeURIComponent(customerId.trim())
+    const { data } = await apiClient.get<ApiResponse<CustomerPaymentMonthRow[]>>(
+      `/dashboard/customers/${enc}/payments`
+    )
+    return unwrapApi(data, "customers/payments")
+  },
+
+  async getMartMeta(): Promise<MartMeta> {
+    const { data } = await apiClient.get<ApiResponse<MartMeta>>("/dashboard/mart-meta")
+    return unwrapApi(data, "mart-meta")
+  },
+
+  async getKPI(): Promise<KPIData> {
+    const { data } = await apiClient.get<ApiResponse<KPIData>>(
+      "/dashboard/kpi"
+    )
+    return unwrapApi(data, "kpi")
+  },
+
+  async getDebtTrend(months: number = 12): Promise<DebtTrendPoint[]> {
+    const { data } = await apiClient.get<ApiResponse<DebtTrendPoint[]>>(
+      "/dashboard/debt-trend",
+      { params: { months } }
+    )
+    return unwrapApi(data, "debt-trend")
+  },
+
+  async getTopRisk(limit: number = 5): Promise<TopRiskCustomer[]> {
+    const { data } = await apiClient.get<ApiResponse<TopRiskCustomer[]>>(
+      "/dashboard/top-risk",
+      { params: { limit } }
+    )
+    return unwrapApi(data, "top-risk")
+  },
+
+  async getDebtDistribution(): Promise<DebtDistributionResponse> {
+    const { data } = await apiClient.get<DebtDistributionResponse>(
+      "/dashboard/debt-distribution"
+    )
+    if (!data || typeof data !== "object" || !data.ok) {
+      throw new Error(data?.message ?? "debt-distribution: thất bại")
+    }
+    return data
+  },
+
+  async getReceivablesOverview(months: number = 12): Promise<ReceivablesOverviewData> {
+    const { data } = await apiClient.get<ApiResponse<ReceivablesOverviewData>>(
+      "/dashboard/receivables-overview",
+      { params: { months } }
+    )
+    return unwrapApi(data, "receivables-overview")
+  },
+
+  // ═══════════ NEW: Alerts ═══════════
+  async getAlerts(limit: number = 10): Promise<AlertItem[]> {
+    const { data } = await apiClient.get<ApiResponse<AlertItem[]>>(
+      "/dashboard/alerts",
+      { params: { limit } }
+    )
+    return unwrapApi(data, "alerts")
+  },
+
+  async getTasks(limit: number = 5): Promise<TaskItem[]> {
+    const { data } = await apiClient.get<ApiResponse<TaskItem[]>>(
+      "/dashboard/tasks",
+      { params: { limit } }
+    )
+    return unwrapApi(data, "tasks")
+  },
+
+  async patchTaskState(payload: {
+    task_id: string
+    status?: string
+    assignee?: string
+    due_at?: string
+    note?: string
+    activity_append?: string
+  }): Promise<TaskPatchResult> {
+    const { data } = await apiClient.patch<ApiResponse<TaskPatchResult>>(
+      "/dashboard/tasks/state",
+      payload
+    )
+    return unwrapApi(data, "tasks/state")
+  },
+
+  async createCustomTask(payload: {
+    title: string
+    description?: string
+    amount?: string | null
+    priority?: TaskItem["priority"]
+    customer_name?: string | null
+    reason?: string | null
+    due_at?: string | null
+    icon?: TaskItem["icon"]
+    status?: string
+    assignee?: string | null
+  }): Promise<TaskItem> {
+    const { data } = await apiClient.post<ApiResponse<TaskItem>>(
+      "/dashboard/tasks/custom",
+      payload
+    )
+    return unwrapApi(data, "tasks/custom")
+  },
+
+  async createRecoveryTasks(limit: number = 3): Promise<{ created: TaskItem[]; count: number }> {
+    const { data } = await apiClient.post<
+      ApiResponse<{ created: TaskItem[]; count: number }>
+    >("/dashboard/tasks/recovery-batch", { limit })
+    return unwrapApi(data, "tasks/recovery-batch")
+  },
+
+  /** Tải CSV tóm tắt KPI + top rủi ro (UTF-8 BOM, mở được bằng Excel) */
+  async downloadExportSummaryCsv(view: "role" | "full" = "role"): Promise<void> {
+    const res = await apiClient.get("/dashboard/export/summary", {
+      params: { format: "csv", view },
+      responseType: "blob",
+    })
+    const blob = new Blob([res.data as BlobPart], {
+      type: "text/csv;charset=utf-8",
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `fiam_command_summary_${view}_${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+
+  async logAiAction(action: string, target?: string, detail?: Record<string, unknown>): Promise<void> {
+    await apiClient.post<ApiResponse<{ id: string }>>("/dashboard/ai-actions/log", {
+      action,
+      target,
+      detail,
+    })
+  },
+
+  async getAiActionAudit(limit: number = 100): Promise<AIActionAuditItem[]> {
+    const { data } = await apiClient.get<ApiResponse<AIActionAuditItem[]>>(
+      "/dashboard/ai-actions/audit",
+      { params: { limit } }
+    )
+    return unwrapApi(data, "ai-actions/audit")
+  },
+
+  async getAIInsight(): Promise<AIInsight> {
+    const { data } = await apiClient.get<ApiResponse<AIInsight>>(
+      "/dashboard/ai-insight"
+    )
+    return unwrapApi(data, "ai-insight")
+  },
+
+  async getCashflowForecast(): Promise<CashflowForecastData> {
+    const { data } = await apiClient.get<ApiResponse<CashflowForecastData>>(
+      "/dashboard/cashflow-forecast"
+    )
+    return unwrapApi(data, "cashflow-forecast")
+  },
+
+  async askCopilot(
+    question: string,
+    context?: { dashboardYear?: number; highRiskCount?: number; debtTrendPct?: number }
+  ): Promise<CopilotResponse> {
+    const { data } = await apiClient.post<ApiResponse<CopilotResponse>>(
+      "/dashboard/copilot/ask",
+      {
+        question,
+        dashboard_year: context?.dashboardYear,
+        high_risk_count: context?.highRiskCount,
+        debt_trend_pct: context?.debtTrendPct,
+      }
+    )
+    return unwrapApi(data, "copilot/ask")
+  },
+
+  async askCopilotV2(
+    question: string,
+    context?: {
+      dashboardYear?: number
+      highRiskCount?: number
+      debtTrendPct?: number
+      role?: "admin" | "accountant"
+      /** Danh sách company_id để merge dữ liệu nhiều công ty */
+      companyIds?: string[]
+    }
+  ): Promise<CopilotResponse> {
+    const { data } = await apiClient.post<ApiResponse<CopilotResponse>>(
+      "/dashboard/copilot/ask-v2",
+      {
+        question,
+        dashboard_year: context?.dashboardYear,
+        high_risk_count: context?.highRiskCount,
+        debt_trend_pct: context?.debtTrendPct,
+        role: context?.role,
+        // Chỉ gửi khi có giá trị để tránh gửi mảng rỗng
+        ...(context?.companyIds?.length ? { company_ids: context.companyIds } : {}),
+      }
+    )
+    return unwrapApi(data, "copilot/ask-v2")
+  },
+
+  async getRiskExplain(customerId?: string): Promise<RiskExplainResponse> {
+    const { data } = await apiClient.get<ApiResponse<RiskExplainResponse>>(
+      "/dashboard/risk-explain",
+      { params: customerId?.trim() ? { customer_id: customerId.trim() } : undefined }
+    )
+    return unwrapApi(data, "risk-explain")
+  },
+
+  async postSimulation(inputs: SimulationInputs): Promise<SimulationResponse> {
+    const { data } = await apiClient.post<ApiResponse<SimulationResponse>>(
+      "/dashboard/simulation",
+      {
+        overdue_relief_pct: inputs.overdue_relief_pct,
+        collection_boost_pct: inputs.collection_boost_pct,
+        delay_improve_days: inputs.delay_improve_days,
+      }
+    )
+    return unwrapApi(data, "simulation")
+  },
+
+  async getActivityTimeline(limit: number = 12): Promise<TimelineEvent[]> {
+    const { data } = await apiClient.get<ApiResponse<TimelineEvent[]>>(
+      "/dashboard/activity-timeline",
+      { params: { limit } }
+    )
+    return unwrapApi(data, "activity-timeline")
+  },
+
+  async getReminderCalendar(weekStart?: string): Promise<ReminderCalendarData> {
+    const { data } = await apiClient.get<ApiResponse<ReminderCalendarData>>("/dashboard/reminder-calendar", {
+      params: weekStart?.trim() ? { week_start: weekStart.trim() } : undefined,
+    })
+    return unwrapApi(data, "reminder-calendar")
+  },
+
+  async getNotifications(): Promise<DashboardNotification[]> {
+    const { data } = await apiClient.get<ApiResponse<DashboardNotification[]>>(
+      "/dashboard/notifications"
+    )
+    return unwrapApi(data, "notifications")
+  },
+}

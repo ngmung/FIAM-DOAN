@@ -8,7 +8,10 @@ company_id = 1
 DASHBOARD_PATH = get_company_path(company_id, "marts/risk_dashboard_table.csv")
 SHAP_GLOBAL_PATH = get_company_path(company_id, "gold/shap_global.csv")
 SHAP_PER_KH_PATH = get_company_path(company_id, "gold/shap_per_customer.csv")
-BENCHMARK_PATH = "../reports/benchmark_results.json"
+from pathlib import Path
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BENCHMARK_PATH = PROJECT_ROOT / "reports" / "benchmark_results.json"
+MODELS_DIR = PROJECT_ROOT / "models"
 
 @st.cache_data
 def load_dashboard():
@@ -150,3 +153,104 @@ def get_latest(df):
         return pd.DataFrame()
 
     return df.sort_values("month").groupby("customer_id").last().reset_index()
+# Path cho dashboard v2 (hybrid risk score: ML + Aging)
+DASHBOARD_V2_PATH = get_company_path(company_id, "marts/risk_dashboard_table_v2.csv")
+ 
+ 
+@st.cache_data
+def load_dashboard_v2():
+    """
+    Load risk_dashboard_table_v2 với hybrid risk score (ML 20% + Aging 80%).
+ 
+    Schema:
+    - customer_code, customer_name_std, customer_name
+    - snapshot_date, month
+    - aging_total_debt, aging_days_since_last_payment, aging_days_since_last_invoice
+    - aging_lifetime_payment_ratio, aging_debt_to_revenue_ratio
+    - monthly_avg_revenue, last_payment_date, last_invoice_date
+    - ml_risk_score, aging_risk_score, final_risk_score
+    - aging_risk_band, final_risk_band
+    - risk_source, suggested_action
+    """
+    try:
+        df = pd.read_csv(DASHBOARD_V2_PATH)
+    except Exception:
+        return pd.DataFrame()
+ 
+    if df.empty:
+        return pd.DataFrame()
+ 
+    # Numeric columns
+    numeric_cols = [
+        "aging_total_debt",
+        "aging_days_since_last_payment",
+        "aging_days_since_last_invoice",
+        "aging_lifetime_payment_ratio",
+        "aging_debt_to_revenue_ratio",
+        "monthly_avg_revenue",
+        "ml_risk_score",
+        "aging_risk_score",
+        "final_risk_score",
+    ]
+    for c in numeric_cols:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+ 
+    # Date columns
+    for c in ["snapshot_date", "last_payment_date", "last_invoice_date"]:
+        if c in df.columns:
+            df[c] = pd.to_datetime(df[c], errors="coerce")
+ 
+    # String columns
+    for c in ["customer_code", "customer_name", "customer_name_std",
+              "final_risk_band", "aging_risk_band", "risk_source", "suggested_action"]:
+        if c in df.columns:
+            df[c] = df[c].astype(str).fillna("")
+ 
+    return df
+@st.cache_data
+def load_model_meta():
+    """
+    Đọc metadata của các model đã train từ thư mục models/.
+    Trả về dict gồm thông tin model + AUC + thời gian train.
+    """
+    import json
+    from datetime import datetime
+
+    meta_files = {
+        "risk_model": MODELS_DIR / "low_collection_model_v2_meta.json",
+    }
+
+    result = {
+        "risk_model_name": None,
+        "risk_model_type": None,
+        "auc": None,
+        "forecast_model": None,
+        "rmse": None,
+        "explain_algo": None,
+        "last_train": None,
+    }
+
+    # Đọc Risk Model metadata
+    risk_meta_path = meta_files["risk_model"]
+    if risk_meta_path.exists():
+        try:
+            with open(risk_meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            result["risk_model_name"] = meta.get("model_name")
+            result["risk_model_type"] = meta.get("model_type")
+            # Ưu tiên cv_auc_mean (đáng tin hơn roc_auc do test set nhỏ)
+            result["auc"] = meta.get("cv_auc_mean") or meta.get("roc_auc")
+
+            # Lấy thời gian sửa file làm thời điểm train
+            ts = risk_meta_path.stat().st_mtime
+            result["last_train"] = datetime.fromtimestamp(ts).strftime("%d/%m/%Y")
+        except Exception:
+            pass
+
+    # Kiểm tra có dùng SHAP không (file shap_global.csv tồn tại)
+    shap_path = get_company_path(1, "gold/shap_global.csv")
+    if Path(shap_path).exists():
+        result["explain_algo"] = "SHAP"
+
+    return result

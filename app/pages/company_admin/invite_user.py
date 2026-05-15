@@ -117,7 +117,7 @@ def create_invite(email, full_name, role, company_id, inviter_username, inviter_
 
         conn.commit()
 
-        ok, msg = send_invite_email(
+        ok = send_invite_email(
             to_email=email,
             full_name=full_name,
             role=role,
@@ -133,7 +133,7 @@ def create_invite(email, full_name, role, company_id, inviter_username, inviter_
             cursor.execute("DELETE FROM user_companies WHERE user_id=%s", (user_id,))
             cursor.execute("DELETE FROM users WHERE id=%s", (user_id,))
             conn.commit()
-            return False, f"Không gửi được email: {msg}"
+            return False, "Không gửi được email (kiểm tra SMTP trong app/.env)."
     except Exception as e:
         conn.rollback()
         return False, f"Lỗi: {e}"
@@ -166,7 +166,7 @@ def resend_invite(user_id, inviter_username):
         """, (new_token, new_expires, user_id))
         conn.commit()
 
-        ok, msg = send_invite_email(
+        ok = send_invite_email(
             to_email=user['email'],
             full_name=user['full_name'],
             role=user['role'],
@@ -178,7 +178,7 @@ def resend_invite(user_id, inviter_username):
         if ok:
             log_action(inviter_username, "RESEND_INVITE", user['email'])
             return True, f"Đã gửi lại email tới {user['email']}"
-        return False, msg
+        return False, "Không gửi được email (SMTP)."
     finally:
         conn.close()
 

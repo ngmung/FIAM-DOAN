@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS users (
     invite_token_expires TIMESTAMP NULL,
     invited_by           VARCHAR(50) NULL,
     invited_at           TIMESTAMP NULL,
+    joined_at            TIMESTAMP NULL,
     
     created_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     
@@ -108,6 +109,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 
 -- ═══════════════════════════════════════════════════════════════
+-- BẢNG: login_sessions (JWT-like token server-side; API / Streamlit)
+-- ═══════════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS login_sessions (
+    token       VARCHAR(64) NOT NULL PRIMARY KEY,
+    user_id     INT NOT NULL,
+    username    VARCHAR(50) NOT NULL,
+    role        VARCHAR(50) NULL,
+    company_id  VARCHAR(20) NULL,
+    expires_at  DATETIME NOT NULL,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    INDEX idx_login_sessions_user (user_id),
+    INDEX idx_login_sessions_expires (expires_at),
+    CONSTRAINT fk_login_sessions_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+
+-- ═══════════════════════════════════════════════════════════════
 -- DỮ LIỆU MẪU
 -- ═══════════════════════════════════════════════════════════════
 
@@ -118,23 +138,13 @@ INSERT IGNORE INTO users (username, password, full_name, email, role, initials, 
 -- ── 2. 3 công ty demo ──
 INSERT IGNORE INTO companies (id, name, tax, city, industry, customers, status) VALUES
 ('PB2025', 'CÔNG TY TNHH VẬT LIỆU XÂY DỰNG PHƯƠNG BẮC', '2301165009', 'Bắc Ninh', 'Vật liệu xây dựng', 203, 'active'),
-('MK2025', 'CÔNG TY TNHH MINH KHUÊ GROUP',              '2301338131', 'Hà Nội',   'Tập đoàn đa ngành', 180, 'active'),
-('SP2025', 'CÔNG TY TNHH SV PAN',                        '2301275058', 'Hà Nội',   'Sản xuất & Phân phối', 150, 'active');
+
 
 -- ── 3. Admin + Kế toán + Quản lý cho 3 công ty ──
 INSERT IGNORE INTO users (username, password, full_name, email, role, initials, status) VALUES
 -- Phương Bắc
 ('admin_pb',  'Admin@123',  'Nguyễn Văn Admin PB', 'admin_pb@fiam.vn',  'CompanyAdmin', 'AP', 'active'),
 ('ketoan_pb', 'Kt@123456',  'Trần Thị Kế Toán PB', 'ketoan_pb@fiam.vn', 'Accountant',   'KP', 'active'),
-('quanly_pb', 'Ql@123456',  'Lê Văn Quản Lý PB',   'quanly_pb@fiam.vn', 'Manager',      'QP', 'active'),
--- Minh Khuê
-('admin_mk',  'Admin@123',  'Nguyễn Văn Admin MK', 'admin_mk@fiam.vn',  'CompanyAdmin', 'AM', 'active'),
-('ketoan_mk', 'Kt@123456',  'Trần Thị Kế Toán MK', 'ketoan_mk@fiam.vn', 'Accountant',   'KM', 'active'),
-('quanly_mk', 'Ql@123456',  'Lê Văn Quản Lý MK',   'quanly_mk@fiam.vn', 'Manager',      'QM', 'active'),
--- SV Pan
-('admin_sp',  'Admin@123',  'Nguyễn Văn Admin SP', 'admin_sp@fiam.vn',  'CompanyAdmin', 'AS', 'active'),
-('ketoan_sp', 'Kt@123456',  'Trần Thị Kế Toán SP', 'ketoan_sp@fiam.vn', 'Accountant',   'KS', 'active'),
-('quanly_sp', 'Ql@123456',  'Lê Văn Quản Lý SP',   'quanly_sp@fiam.vn', 'Manager',      'QS', 'active');
 
 -- ── 4. Gán user vào công ty ──
 INSERT IGNORE INTO user_companies (user_id, company_id)

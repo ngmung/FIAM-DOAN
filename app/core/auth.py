@@ -2,6 +2,8 @@ import streamlit as st
 import mysql.connector
 from mysql.connector import Error
 import re as _re_auth
+from services.db_service import get_env
+from services.security_service import hash_password, verify_password
 
 
 # Helper: strip leading whitespace để Markdown không hiểu là code block
@@ -11,11 +13,11 @@ def _md_clean(html):
 
 # ── CẤU HÌNH KẾT NỐI MySQL ──────────────────────────────────
 DB_CONFIG = {
-    "host":     "127.0.0.1",
-    "port":     3306,
-    "user":     "root",
-    "password": "mung@000204",
-    "database": "fiam_db",
+    "host":     get_env("DB_HOST", "127.0.0.1"),
+    "port":     int(get_env("DB_PORT", "3306")),
+    "user":     get_env("DB_USER", "root"),
+    "password": get_env("DB_PASSWORD", ""),
+    "database": get_env("DB_NAME", "fiam_db"),
 }
 
 # ── MÀU SẮC TEAL — đồng bộ landing page ────────────────────
@@ -197,7 +199,7 @@ def register_user(username, password, full_name, email, role, initials):
         cursor.execute(
             "INSERT INTO users (username, password, full_name, email, role, initials, status) "
             "VALUES (%s,%s,%s,%s,%s,%s,'pending')",
-            (username, password, full_name, email, role, initials)
+            (username, hash_password(password), full_name, email, role, initials)
         )
         conn.commit()
         return True, "Đăng ký thành công!"
@@ -349,7 +351,7 @@ def register_company_admin(
             """INSERT INTO users
                (username, password, full_name, email, phone, role, initials, status)
                VALUES (%s, %s, %s, %s, %s, 'CompanyAdmin', %s, 'pending')""",
-            (username, password, full_name, email, phone, initials)
+            (username, hash_password(password), full_name, email, phone, initials)
         )
         new_user_id = cursor.lastrowid  # lấy id vừa tạo
 
@@ -398,7 +400,7 @@ def create_google_user(email, full_name):
         cursor.execute(
             "INSERT IGNORE INTO users (username, password, full_name, email, role, initials, status) "
             "VALUES (%s,%s,%s,%s,%s,%s,'pending')",
-            (username, "google_oauth", full_name, email, "Manager", initials)
+            (username, hash_password("google_oauth_account"), full_name, email, "Manager", initials)
         )
         conn.commit()
         return {
@@ -539,7 +541,7 @@ def show_login_page():
         password = params.get("password", "").strip()
         st.query_params.clear()
         user = get_user(username)
-        if user and user["password"] == password:
+        if user and verify_password(password, user.get("password")):
             _set_session(user, username)
             log_action(username, "LOGIN", f"Đăng nhập thành công — role: {user['role']}")
             st.rerun()
@@ -793,7 +795,7 @@ def show_login_page():
             st.markdown('</div>', unsafe_allow_html=True)
             if submitted:
                 user = get_user(username)
-                if user and user["password"] == password:
+                if user and verify_password(password, user.get("password")):
                     _set_session(user, username)
                     log_action(username, "LOGIN", f"Đăng nhập trực tiếp — role: {user['role']}")
                     st.rerun()

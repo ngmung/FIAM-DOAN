@@ -1,0 +1,21 @@
+{
+  "tenant_status": "ACTIVE",
+  "company_id": "CNGTYT184049",
+  "updated_at": "2026-05-14T20:03:02+00:00",
+  "pipeline": {
+    "uploaded": true,
+    "validated": true,
+    "mapped": true,
+    "etl_running": false,
+    "mart_generated": true,
+    "dashboard_active": true
+  },
+  "onboarding": {
+    "sales_uploaded": true,
+    "payment_uploaded": true,
+    "master_uploaded": true,
+    "data_verified": false,
+    "mart_created": true,
+    "dashboard_on": true
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "model_name": "RandomForest",
+  "val_auc": 0.8333,
+  "test_auc": 0.9892,
+  "hit_rate_top30": 0.8333,
+  "features": [
+    "trend_late_1m_vs_3m",
+    "late_ratio_1m",
+    "late_ratio_3m",
+    "avg_delay_3m",
+    "collection_ratio_3m",
+    "overdue_amt_3m",
+    "invoice_count",
+    "late_ratio_6m"
+  ],
+  "label": "early_warning_label",
+  "label_definition": "late_ratio tháng T+1 > 0.3",
+  "train_rows": 10747,
+  "test_rows": 2425
+}

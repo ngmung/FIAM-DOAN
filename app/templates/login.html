@@ -218,7 +218,7 @@ body::after{content:'';position:absolute;bottom:-200px;right:-200px;width:500px;
 
     <div class="form-links">
       <a href="#">Quên mật khẩu?</a>
-      <a href="/app/templates/register.html">Đăng ký</a>
+      <a href="http://localhost:5173/register">Đăng ký</a>
     </div>
 
     <div class="divider"><hr><span>Hoặc đăng nhập với</span><hr></div>
@@ -235,7 +235,7 @@ body::after{content:'';position:absolute;bottom:-200px;right:-200px;width:500px;
       </div>
     </div>
 
-    <div class="footer-note">Chưa có tài khoản? <a href="/app/templates/register.html">Đăng ký ngay</a></div>
+    <div class="footer-note">Chưa có tài khoản? <a href="http://localhost:5173/register">Đăng ký ngay</a></div>
   </div>
 </div>
 
@@ -258,8 +258,7 @@ async function handleGoogleCallback(){
   try{
     const res=await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}});
     const u=await res.json();
-    const q=new URLSearchParams({google_login:'1',email:u.email,name:u.name,picture:u.picture||''});
-    window.location.href='http://localhost:8501?'+q.toString();
+    window.location.href='http://localhost:5173/login';
   }catch(e){console.error(e)}
 }
 

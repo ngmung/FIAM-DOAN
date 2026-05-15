@@ -1,0 +1,32 @@
+"""Verify dữ liệu thanh toán + hóa đơn để chuẩn bị tính aging score."""
+import pandas as pd
+
+print("=" * 60)
+print("BRONZE_THU_TIEN")
+print("=" * 60)
+pay = pd.read_parquet("data/bronze/bronze_thu_tien")
+print(f"Rows: {len(pay)}")
+print(f"Columns: {pay.columns.tolist()}")
+print(f"\n3 dòng đầu:")
+print(pay.head(3).to_string())
+
+print()
+print("=" * 60)
+print("BRONZE_HOA_DON")
+print("=" * 60)
+inv = pd.read_parquet("data/bronze/bronze_hoa_don")
+print(f"Rows: {len(inv)}")
+print(f"Columns: {inv.columns.tolist()}")
+print(f"\n3 dòng đầu:")
+print(inv.head(3).to_string())
+
+print()
+print("=" * 60)
+print("BRONZE_BAN_HANG")
+print("=" * 60)
+sales = pd.read_parquet("data/bronze/bronze_ban_hang")
+print(f"Rows: {len(sales)}")
+print(f"Columns: {sales.columns.tolist()}")
+print(f"\nĐịnh dạng cột date:")
+print(f"  sale_date dtype: {sales['sale_date'].dtype}")
+print(f"  range: {sales['sale_date'].min()} → {sales['sale_date'].max()}")

@@ -1,0 +1,40 @@
+/* ===========================================
+   FIAM - Teal Theme System
+   Đồng bộ giữa Landing, Login, Register
+   =========================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800;900&display=swap');
+
+:root {
+  /* Teal palette - màu chủ đạo */
+  --teal: #0bbf8a;
+  --teal2: #09a878;
+  --teal3: #078a63;
+  --teal-light: #e6f9f3;
+  --teal-mid: #c8f5e8;
+  
+  /* Dark navy có tint teal */
+  --dark: #0a2218;
+  --dark2: #0d2d20;
+  
+  /* Text & neutral */
+  --text: #0a1f14;
+  --muted: #4d6b5e;
+  --border: #d4ece4;
+  --bg: #f2fbf7;
+  --white: #fff;
+}
+
+/* Áp dụng font cho các trang sử dụng FIAM theme */
+.fiam-theme {
+  font-family: 'Be Vietnam Pro', -apple-system, 'Segoe UI', sans-serif;
+  color: var(--text);
+}
+
+.fiam-theme * {
+  box-sizing: border-box;
+}
+
+.fiam-theme html {
+  scroll-behavior: smooth;
+}

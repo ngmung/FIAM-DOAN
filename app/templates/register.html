@@ -433,7 +433,7 @@ body{background:var(--bg);min-height:100vh;display:flex;flex-direction:column;al
   </button>
 
   <div class="login-link">
-    Đã có tài khoản? <a href="login.html">Đăng nhập</a>
+    Đã có tài khoản? <a href="http://localhost:5173/login">Đăng nhập</a>
   </div>
 </div>
 
@@ -630,14 +630,8 @@ function doRegister(){
     password: document.getElementById('regPass').value,
   };
 
-  // Redirect sang Streamlit (port 8501) — auth.py sẽ:
-  //   1. Đọc params từ URL
-  //   2. Gọi register_company_admin() — tạo company + user + link trong 1 transaction
-  //   3. Hiển thị màn hình success/error riêng của Streamlit
-  // 
-  // Lý do dùng redirect thay vì fetch: Streamlit không trả JSON,
-  // mà chính nó render UI dựa trên query params → phải để trình duyệt đi tới đó.
-  window.location.href = 'http://localhost:8501/?' + new URLSearchParams(payload).toString();
+  // Luồng Streamlit cũ (8501) đã bỏ. Chuyển sang frontend React.
+  window.location.href = 'http://localhost:5173/register';
 }
 
 // ── ENTER = SUBMIT ──────────────────────────────────────

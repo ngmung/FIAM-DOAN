@@ -56,6 +56,9 @@ app/data/companies/*/gold/
 app/data/companies/*/marts/
 app/data/companies/*/modeling/
 app/data/companies/*/landing/
+data/companies/*/uploads/
+data/companies/*/workspace/
+app/data/runtime/
 
 # Excel/CSV preview
 csv_preview/
@@ -83,6 +86,8 @@ desktop.ini
 # Logs
 *.log
 logs/
+*.out
+*.tmp
 
 # Notebook checkpoints
 .ipynb_checkpoints/
@@ -94,3 +99,8 @@ mlartifacts/
 # Reports tự sinh
 reports/output/
 reports/temp/
+reports/*.json
+
+# Local editor/runtime artifacts
+.cursor/
+terminals/

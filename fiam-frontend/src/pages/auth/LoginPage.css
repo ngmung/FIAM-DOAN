@@ -1,0 +1,622 @@
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700;800;900&display=swap');
+
+.fiam-login-page {
+  --teal: #0bbf8a;
+  --teal2: #09a878;
+  --teal3: #078a63;
+  --dark: #0a2218;
+  --dark2: #0d2d20;
+  --text: #0a1f14;
+  --muted: #4d6b5e;
+  
+  font-family: 'Be Vietnam Pro', -apple-system, 'Segoe UI', sans-serif;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(160deg, var(--dark) 0%, var(--dark2) 50%, #0a3020 100%);
+  position: relative;
+  overflow: hidden;
+  padding: 20px;
+}
+
+.fiam-login-page * {
+  box-sizing: border-box;
+}
+
+.fiam-login-page::before {
+  content: '';
+  position: absolute;
+  top: -200px;
+  left: -200px;
+  width: 600px;
+  height: 600px;
+  background: radial-gradient(circle, rgba(11, 191, 138, .12) 0%, transparent 70%);
+  animation: blob 8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.fiam-login-page::after {
+  content: '';
+  position: absolute;
+  bottom: -200px;
+  right: -200px;
+  width: 500px;
+  height: 500px;
+  background: radial-gradient(circle, rgba(11, 191, 138, .08) 0%, transparent 70%);
+  animation: blob 10s ease-in-out infinite 2s;
+  pointer-events: none;
+}
+
+@keyframes blob {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  33% { transform: translate(30px, -20px) scale(1.05); }
+  66% { transform: translate(-20px, 10px) scale(.95); }
+}
+
+.fiam-login-page .topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 20px;
+  padding: 12px 28px;
+  z-index: 10;
+}
+
+.fiam-login-page .topbar-link {
+  font-size: 13px;
+  color: rgba(255, 255, 255, .55);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  transition: color .2s;
+}
+
+.fiam-login-page .topbar-link:hover {
+  color: #fff;
+}
+
+.fiam-login-page .login-card {
+  display: flex;
+  border-radius: 20px;
+  overflow: hidden;
+  width: 100%;
+  max-width: 820px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, .4), 0 0 0 1px rgba(255, 255, 255, .06);
+  position: relative;
+  z-index: 1;
+}
+
+/* LEFT */
+.fiam-login-page .login-left {
+  width: 360px;
+  flex-shrink: 0;
+  background: linear-gradient(160deg, var(--teal3) 0%, var(--teal2) 50%, var(--teal) 100%);
+  padding: 36px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  overflow: hidden;
+}
+
+.fiam-login-page .login-left::before {
+  content: '';
+  position: absolute;
+  top: -60px;
+  left: -60px;
+  width: 200px;
+  height: 200px;
+  background: rgba(255, 255, 255, .08);
+  border-radius: 50%;
+}
+
+.fiam-login-page .login-left::after {
+  content: '';
+  position: absolute;
+  bottom: -40px;
+  right: -40px;
+  width: 160px;
+  height: 160px;
+  background: rgba(255, 255, 255, .05);
+  border-radius: 50%;
+}
+
+.fiam-login-page .left-logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  z-index: 1;
+}
+
+.fiam-login-page .left-logo-icon {
+  width: 38px;
+  height: 38px;
+  background: rgba(255, 255, 255, .2);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(255, 255, 255, .3);
+}
+
+.fiam-login-page .left-logo-name {
+  color: white;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.fiam-login-page .left-badge {
+  background: rgba(255, 255, 255, .15);
+  border: 1px solid rgba(255, 255, 255, .25);
+  border-radius: 20px;
+  padding: 4px 14px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, .9);
+  font-weight: 600;
+  margin-bottom: 14px;
+  z-index: 1;
+  letter-spacing: .8px;
+}
+
+.fiam-login-page .left-title {
+  font-size: 22px;
+  font-weight: 900;
+  color: white;
+  text-align: center;
+  line-height: 1.25;
+  margin-bottom: 6px;
+  z-index: 1;
+  text-transform: uppercase;
+  letter-spacing: -.3px;
+}
+
+.fiam-login-page .left-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, .7);
+  text-align: center;
+  margin-bottom: 20px;
+  z-index: 1;
+}
+
+/* Robot */
+.fiam-login-page .robot-wrap {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 16px;
+  padding: 0 70px;
+}
+
+.fiam-login-page .robot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.fiam-login-page .r-head {
+  width: 80px;
+  height: 74px;
+  background: linear-gradient(160deg, #e6f9f3, #b2f0da);
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .2), 0 0 0 3px rgba(255, 255, 255, .2);
+  position: relative;
+  margin-bottom: 3px;
+}
+
+.fiam-login-page .r-ear {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 28px;
+  background: linear-gradient(180deg, #b2f0da, #5de8b8);
+  border-radius: 5px;
+}
+
+.fiam-login-page .r-ear.l { left: -12px; }
+.fiam-login-page .r-ear.r { right: -12px; }
+
+.fiam-login-page .r-ant {
+  position: absolute;
+  top: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3px;
+  height: 14px;
+  background: rgba(255, 255, 255, .5);
+  border-radius: 2px;
+}
+
+.fiam-login-page .r-ant::after {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 9px;
+  height: 9px;
+  background: var(--teal);
+  border-radius: 50%;
+  box-shadow: 0 0 10px var(--teal);
+}
+
+.fiam-login-page .r-eyes {
+  display: flex;
+  gap: 14px;
+}
+
+.fiam-login-page .r-eye {
+  width: 17px;
+  height: 17px;
+  background: var(--teal3);
+  border-radius: 50%;
+  box-shadow: 0 0 10px rgba(7, 138, 99, .5);
+  position: relative;
+}
+
+.fiam-login-page .r-eye::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  background: white;
+  border-radius: 50%;
+}
+
+.fiam-login-page .r-mouth {
+  width: 22px;
+  height: 3px;
+  background: var(--teal2);
+  border-radius: 2px;
+  margin-top: 6px;
+}
+
+.fiam-login-page .r-neck {
+  width: 16px;
+  height: 8px;
+  background: #b2f0da;
+  border-radius: 0 0 3px 3px;
+}
+
+.fiam-login-page .r-body {
+  width: 100px;
+  height: 74px;
+  background: linear-gradient(160deg, #e6f9f3, #b2f0da);
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .15), 0 0 0 2px rgba(255, 255, 255, .2);
+  position: relative;
+}
+
+.fiam-login-page .r-arm {
+  position: absolute;
+  top: 10px;
+  width: 12px;
+  height: 42px;
+  background: linear-gradient(180deg, #b2f0da, #5de8b8);
+  border-radius: 6px;
+}
+
+.fiam-login-page .r-arm.l { left: -13px; transform: rotate(6deg); }
+.fiam-login-page .r-arm.r { right: -13px; transform: rotate(-6deg); }
+
+.fiam-login-page .r-chest {
+  display: flex;
+  gap: 5px;
+}
+
+.fiam-login-page .r-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.fiam-login-page .r-legs {
+  display: flex;
+  gap: 12px;
+  margin-top: 3px;
+}
+
+.fiam-login-page .r-leg {
+  width: 17px;
+  height: 24px;
+  background: linear-gradient(180deg, #b2f0da, #5de8b8);
+  border-radius: 0 0 7px 7px;
+}
+
+.fiam-login-page .r-glow {
+  width: 120px;
+  height: 16px;
+  background: rgba(255, 255, 255, .12);
+  border-radius: 50%;
+  filter: blur(4px);
+  margin-top: -6px;
+}
+
+.fiam-login-page .fc {
+  position: absolute;
+  background: rgba(255, 255, 255, .15);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 10px;
+  color: white;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.fiam-login-page .fc1 { top: 30px; left: -8px; animation: fc 3s ease-in-out infinite; }
+.fiam-login-page .fc2 { top: 24px; right: -8px; animation: fc 3.5s ease-in-out infinite .5s; }
+.fiam-login-page .fc3 { bottom: 36px; left: -12px; animation: fc 4s ease-in-out infinite 1s; }
+.fiam-login-page .fc4 { bottom: 28px; right: -8px; animation: fc 3.2s ease-in-out infinite .8s; }
+
+@keyframes fc {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+.fiam-login-page .left-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  z-index: 1;
+  margin-top: 4px;
+}
+
+.fiam-login-page .left-pill {
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 20px;
+  padding: 4px 10px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .9);
+  font-weight: 500;
+}
+
+/* RIGHT */
+.fiam-login-page .login-right {
+  flex: 1;
+  background: white;
+  padding: 36px 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.fiam-login-page .right-logo {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.fiam-login-page .right-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 3px;
+}
+
+.fiam-login-page .right-logo-icon {
+  width: 32px;
+  height: 32px;
+  background: var(--teal);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fiam-login-page .right-logo-name {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--teal3);
+}
+
+.fiam-login-page .right-logo-sub {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.fiam-login-page .form-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 20px;
+  text-align: center;
+}
+
+.fiam-login-page .field {
+  margin-bottom: 13px;
+  width: 100%;
+}
+
+.fiam-login-page .field input {
+  width: 100%;
+  height: 48px;
+  border: 1.5px solid #d4ece4;
+  border-radius: 10px;
+  padding: 0 16px;
+  font-size: 14px;
+  color: var(--text);
+  background: #f2fbf7;
+  outline: none;
+  transition: all .2s;
+  font-family: inherit;
+}
+
+.fiam-login-page .field input:focus {
+  border-color: var(--teal);
+  background: white;
+  box-shadow: 0 0 0 3px rgba(11, 191, 138, .1);
+}
+
+.fiam-login-page .field input::placeholder {
+  color: #8bbfaa;
+}
+
+.fiam-login-page .pass-wrap {
+  position: relative;
+}
+
+.fiam-login-page .pass-wrap input {
+  padding-right: 44px;
+}
+
+.fiam-login-page .pass-eye {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  cursor: pointer;
+  color: #8bbfaa;
+  font-size: 18px;
+  user-select: none;
+}
+
+.fiam-login-page .btn-submit {
+  width: 100%;
+  height: 50px;
+  background: linear-gradient(135deg, var(--teal3), var(--teal));
+  border: none;
+  border-radius: 10px;
+  color: white;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all .2s;
+  box-shadow: 0 6px 18px rgba(11, 191, 138, .28);
+  margin: 6px 0 14px;
+  font-family: inherit;
+}
+
+.fiam-login-page .btn-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px rgba(11, 191, 138, .38);
+}
+
+.fiam-login-page .btn-submit:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.fiam-login-page .form-links {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.fiam-login-page .form-links a {
+  font-size: 13px;
+  color: var(--teal);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.fiam-login-page .form-links a:hover {
+  text-decoration: underline;
+}
+
+.fiam-login-page .divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.fiam-login-page .divider hr {
+  flex: 1;
+  border: none;
+  border-top: 1px solid #d4ece4;
+}
+
+.fiam-login-page .divider span {
+  font-size: 12px;
+  color: #8bbfaa;
+  white-space: nowrap;
+}
+
+.fiam-login-page .social-row {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  margin-bottom: 16px;
+}
+
+.fiam-login-page .social-btn {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  border: 1.5px solid #d4ece4;
+  background: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all .2s;
+}
+
+.fiam-login-page .social-btn:hover {
+  border-color: var(--teal);
+  box-shadow: 0 4px 12px rgba(11, 191, 138, .15);
+  transform: translateY(-2px);
+}
+
+.fiam-login-page .footer-note {
+  font-size: 12px;
+  color: #8bbfaa;
+  text-align: center;
+}
+
+.fiam-login-page .footer-note a {
+  color: var(--teal);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.fiam-login-page .footer-note a:hover {
+  text-decoration: underline;
+}
+
+.fiam-login-page .err-box {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  padding: 9px 13px;
+  font-size: 13px;
+  color: #dc2626;
+  width: 100%;
+  margin-bottom: 12px;
+  align-items: center;
+  gap: 7px;
+}
+
+.fiam-login-page .page-footer {
+  position: fixed;
+  bottom: 16px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, .3);
+  z-index: 1;
+}

@@ -37,10 +37,15 @@ def render_page(page, df=None):
     # TỔNG QUAN / ANALYTICS
     # =========================
     if page in ["Tổng quan", "Tổng quan AI", "Tổng quan công ty"]:
-        from pages.analytics.p01_tong_quan import render
-        render(df)
+        _role = st.session_state.get("role", "")
+        if _role == "CompanyAdmin":
+            from pages.company_admin.command_center import render_command_center
+            render_command_center()
+        else:
+            from pages.analytics.p01_tong_quan import render
+            render(df)
 
-    elif page == "Phân tích doanh thu":
+    elif page in ["Phân tích doanh thu", "Dự báo doanh thu"]:
         from pages.analytics.p02_doanh_thu import render
         render(df)
 
@@ -48,7 +53,7 @@ def render_page(page, df=None):
         from pages.analytics.p03_rui_ro import render
         render(df)
 
-    elif page == "Ưu tiên thu hồi":
+    elif page in ["Ưu tiên thu hồi", "Công nợ"]:
         from pages.analytics.p04_uu_tien import render
         render(df)
 
@@ -140,7 +145,7 @@ def render_page(page, df=None):
     elif page in ["Command Center", "AI Command Center"]:
         from pages.company_admin.command_center import render_command_center
         render_command_center()
-        
+
     elif page in ["Upload dữ liệu", "Dữ liệu"]:
         try:
             from pages.company_admin.upload_data import render
@@ -153,10 +158,21 @@ def render_page(page, df=None):
             )
 
     elif page in ["Trạng thái xử lý", "Trạng thái xử lý dữ liệu"]:
+        try:
+            from pages.company_admin.processing_status import render
+            render()
+        except ImportError:
+            _placeholder(
+                "Trạng thái xử lý dữ liệu",
+                "Theo dõi pipeline Raw → Bronze → Silver → Gold → Dashboard",
+                "⚙️",
+            )
+
+    elif page == "AI Insights":
         _placeholder(
-            "Trạng thái xử lý dữ liệu",
-            "Theo dõi pipeline Raw → Bronze → Silver → Gold → Dashboard",
-            "⚙️",
+            "AI Insights",
+            "Phân tích tự động · Phát hiện bất thường · Khuyến nghị hành động từ AI",
+            "🤖",
         )
 
     elif page in ["Nhân viên", "Quản lý nhân viên", "Mời nhân viên"]:
@@ -172,14 +188,22 @@ def render_page(page, df=None):
 
     elif page == "Cấu hình công ty":
         try:
-            from pages.company_admin.company_overview import render
+            from pages.company_admin.company_settings import render
             render()
         except ImportError:
-            _placeholder(
-                "Cấu hình công ty",
-                "Thông tin công ty · MST · Ngành nghề · Ngưỡng cảnh báo",
-                "🏢",
-            )
+            try:
+                from pages.company_admin.company_overview import render
+                render()
+            except ImportError:
+                _placeholder(
+                    "Cấu hình công ty",
+                    "Thông tin công ty · MST · Ngành nghề · Ngưỡng cảnh báo",
+                    "⚙️",
+                )
+
+    elif page == "Công ty khách hàng":
+        from pages.company_admin.client_companies import render
+        render()
 
     # =========================
     # AI / ACTION PAGES
