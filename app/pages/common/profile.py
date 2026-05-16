@@ -1,13 +1,14 @@
 import streamlit as st
 import mysql.connector
 from mysql.connector import Error
+from services.db_service import get_env
 
 DB_CONFIG = {
-    "host": "127.0.0.1",
-    "port": 3306,
-    "user": "root",
-    "password": "mung@000204",
-    "database": "fiam_db",
+    "host":     get_env("DB_HOST", "db"),
+    "port":     int(get_env("DB_PORT", "3306")),
+    "user":     get_env("DB_USER", "root"),
+    "password": get_env("DB_PASSWORD", ""),
+    "database": get_env("DB_NAME", "fiam_db"),
 }
 
 BLUE  = "#0ea5e9"

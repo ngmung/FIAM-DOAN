@@ -13,7 +13,7 @@ def _md_clean(html):
 
 # ── CẤU HÌNH KẾT NỐI MySQL ──────────────────────────────────
 DB_CONFIG = {
-    "host":     get_env("DB_HOST", "127.0.0.1"),
+    "host":     get_env("DB_HOST", "db"),
     "port":     int(get_env("DB_PORT", "3306")),
     "user":     get_env("DB_USER", "root"),
     "password": get_env("DB_PASSWORD", ""),
