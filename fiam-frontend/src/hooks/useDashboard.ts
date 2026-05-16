@@ -112,6 +112,7 @@ export function useAlerts(limit: number = 10, queryOpts?: { enabled?: boolean })
     queryFn: () => dashboardService.getAlerts(limit),
     enabled: ready && extraEnabled,
     ...dashboardQueryOptions,
+    refetchInterval: 120_000,
   })
 }
 

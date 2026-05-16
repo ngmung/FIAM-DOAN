@@ -12,9 +12,56 @@ export type UploadPreviewResult = {
   /** Cột đã ẩn: ≥90% ô trống trên mẫu quét, hoặc cột phụ/spacer ≥75% trống */
   hiddenSparseLabels: string[]
   sampleRows: Record<string, string>[]
+  /** Số dòng metadata MISA đã bỏ qua phía trên header thực (0 = không bỏ). */
+  skippedRows: number
 }
 
 const MAX_ROWS_FOR_NULL_SCAN = 5000
+
+/**
+ * MISA report formats where row 0 is not the data header.
+ * keywords:  cell values that must appear in the header row
+ * minMatch:  how many keywords must match
+ * minCells:  minimum non-empty cells in the row (guards against sparse title rows)
+ */
+const MISA_HEADER_SIGNATURES = [
+  // Chi tiết công nợ phải thu khách hàng — headers at row 7
+  { keywords: ["Ngày hạch toán", "Diễn giải", "TK công nợ"], minMatch: 2, minCells: 3 },
+  // Công nợ tuổi nợ / aging pivot — headers at row 2 (first col is section label)
+  { keywords: ["PHÂN TÍCH CÔNG NỢ"], minMatch: 1, minCells: 4 },
+]
+
+/**
+ * Scan the first 15 rows of a worksheet for the first row that matches a
+ * known MISA header signature. Returns the 0-based row index of that row,
+ * or 0 if no signature matches (meaning row 0 is already the header).
+ */
+export function detectMisaHeaderRow(sheet: XLSX.WorkSheet): number {
+  const ref = sheet["!ref"]
+  if (!ref) return 0
+  const { s, e } = XLSX.utils.decode_range(ref)
+  const maxRow = Math.min(e.r, 14)
+
+  for (let r = s.r; r <= maxRow; r++) {
+    const cellValues: string[] = []
+    for (let c = s.c; c <= e.c; c++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })]
+      if (cell?.v != null) {
+        const v = String(cell.v).trim()
+        if (v.length > 0) cellValues.push(v)
+      }
+    }
+
+    for (const sig of MISA_HEADER_SIGNATURES) {
+      if (cellValues.length < sig.minCells) continue
+      const matchCount = sig.keywords.filter((kw) =>
+        cellValues.some((v) => v.toUpperCase().includes(kw.toUpperCase()))
+      ).length
+      if (matchCount >= sig.minMatch) return r
+    }
+  }
+  return 0
+}
 
 function isEmptyCell(v: unknown): boolean {
   if (v == null) return true
@@ -108,12 +155,15 @@ export async function parseUploadPreview(file: File): Promise<UploadPreviewResul
       columns: [],
       hiddenSparseLabels: [],
       sampleRows: [],
+      skippedRows: 0,
     }
   }
   const sheet = wb.Sheets[name]
+  const skippedRows = detectMisaHeaderRow(sheet)
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
     defval: "",
     raw: false,
+    ...(skippedRows > 0 ? { range: skippedRows } : {}),
   })
 
   const rawColumns =
@@ -208,5 +258,6 @@ export async function parseUploadPreview(file: File): Promise<UploadPreviewResul
     columns: columns.length ? columns : Object.keys(sampleRows[0] ?? {}),
     hiddenSparseLabels,
     sampleRows,
+    skippedRows,
   }
 }

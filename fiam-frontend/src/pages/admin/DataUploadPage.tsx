@@ -926,6 +926,16 @@ export function DataUploadPage() {
                     <span className="font-medium text-gray-900">Dữ liệu khả dụng (% vào pipeline)</span>.
                   </p>
 
+                  {(effectivePreview.skippedRows ?? 0) > 0 && (
+                    <p className="mt-2 rounded-lg border border-sky-100 bg-sky-50/60 px-3 py-2 text-[11px] leading-snug text-sky-800">
+                      <span className="font-semibold">Định dạng MISA được phát hiện</span> — đã bỏ qua{" "}
+                      <strong className="tabular-nums">{effectivePreview.skippedRows}</strong> dòng tiêu đề phía trên,
+                      header thực tế tại dòng{" "}
+                      <strong className="tabular-nums">{(effectivePreview.skippedRows ?? 0) + 1}</strong>.
+                      Thống kê trên phản ánh đúng dữ liệu.
+                    </p>
+                  )}
+
                   {(effectivePreview.hiddenSparseLabels?.length ?? 0) > 0 ? (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-50 bg-violet-50/40 px-3 py-2 text-[11px] text-violet-950/90">
                       <span>

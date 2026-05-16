@@ -39,7 +39,7 @@ export default function Sidebar() {
   }, [])
 
   const { data: tasksForBadge = [] } = useTasks(320, { enabled: showBadges })
-  const { data: alertsForBadge = [] } = useAlerts(50, { enabled: showBadges })
+  const { data: alertsForBadge = [] } = useAlerts(80, { enabled: showBadges })
   const { data: notificationsForBadge = [] } = useNotifications({ enabled: showBadges })
   const { data: calendarForBadge } = useReminderCalendar(thisWeekMonday, { enabled: showBadges })
 
