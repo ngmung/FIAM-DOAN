@@ -73,9 +73,11 @@ app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
 from api.dashboard_api import dashboard_bp
 from api.upload_api import data_bp
+from api.enrichment_api import enrichment_bp
 
 app.register_blueprint(dashboard_bp)
 app.register_blueprint(data_bp)
+app.register_blueprint(enrichment_bp)
 
 
 @app.teardown_request
