@@ -18,6 +18,11 @@ FILE_CONFIGS = {
         "output": "phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet",
         "skiprows": 2,
     },
+    # Chi tiết format: real column headers land at row 7 of the MISA export.
+    "Chi_tiet_cong_no_phai_thu_khach_hang.xlsx": {
+        "output": "phan_tich_cong_no_phai_thu_theo_tuoi_no.parquet",
+        "skiprows": 7,
+    },
 }
 
 # ─── Schema validation ────────────────────────────────────────────────────────

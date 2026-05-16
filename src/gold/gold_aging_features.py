@@ -182,10 +182,11 @@ def main():
     )
 
     # Debt to revenue ratio = nợ tương đương bao nhiêu tháng doanh thu
+    # Fallback 0.0 khi không có dữ liệu bán hàng — sig_dtr sẽ dùng debt_rank thay thế.
     df["aging_debt_to_revenue_ratio"] = np.where(
         df["monthly_avg_revenue"] > 0,
         (df["aging_total_debt"] / df["monthly_avg_revenue"]).clip(0, 36),
-        np.where(df["aging_total_debt"] > 0, 36.0, 0.0)  # KH có nợ mà không có sales = max risk
+        0.0,
     )
 
     # ===== 7) Aging risk score (0-1) =====
@@ -194,19 +195,44 @@ def main():
     # - debt_to_revenue (mức độ tập trung nợ):       30%
     # - lifetime_payment_ratio nghịch (tỷ lệ thu):  20%
     # - days_since_last_invoice (KH không hoạt động):15%
+    #
+    # Khi không có dữ liệu join (BIG_DAYS / no sales), dùng giá trị trung lập (0.5)
+    # thay vì giá trị cực đại — "không biết" ≠ "chắc chắn xấu".
+    # Tín hiệu phân biệt duy nhất còn lại: hạng nợ tương đối trong portfolio.
 
-    # Normalize từng signal về [0, 1]
-    # 1) days_since_last_payment: 0 ngày → 0, 180 ngày → 1
-    sig_dslp = (df["aging_days_since_last_payment"] / 180).clip(0, 1)
+    has_payment = df["aging_days_since_last_payment"] < BIG_DAYS
+    has_invoice  = df["aging_days_since_last_invoice"] < BIG_DAYS
+    has_sales    = df["monthly_avg_revenue"] > 0
 
-    # 2) debt_to_revenue_ratio: 0 → 0, 6 tháng → 1
-    sig_dtr = (df["aging_debt_to_revenue_ratio"] / 6).clip(0, 1)
+    # 1) days_since_last_payment: 0 ngày → 0, 180 ngày → 1.  Neutral=0.5 khi không có dữ liệu.
+    sig_dslp = np.where(
+        has_payment,
+        (df["aging_days_since_last_payment"] / 180).clip(0, 1),
+        0.5,
+    )
 
-    # 3) lifetime_payment_ratio: 1 → 0 (tốt), 0 → 1 (rủi ro)
-    sig_lpr = (1 - df["aging_lifetime_payment_ratio"].clip(0, 1)).clip(0, 1)
+    # 2) debt_to_revenue_ratio khi có dữ liệu sales.
+    #    Khi không có: dùng hạng nợ trong portfolio (0=nhỏ nhất, 1=lớn nhất).
+    debt_rank = df["aging_total_debt"].rank(pct=True).where(df["aging_total_debt"] > 0, 0.0)
+    sig_dtr = np.where(
+        has_sales,
+        (df["aging_debt_to_revenue_ratio"] / 6).clip(0, 1),
+        debt_rank,
+    )
 
-    # 4) days_since_last_invoice: 0 → 0, 180 ngày → 1
-    sig_dsli = (df["aging_days_since_last_invoice"] / 180).clip(0, 1)
+    # 3) lifetime_payment_ratio: 1 → 0 (tốt), 0 → 1 (rủi ro).  Neutral=0.5 khi không có.
+    sig_lpr = np.where(
+        has_sales,
+        (1 - df["aging_lifetime_payment_ratio"].clip(0, 1)).clip(0, 1),
+        0.5,
+    )
+
+    # 4) days_since_last_invoice: 0 → 0, 180 ngày → 1.  Neutral=0.5 khi không có.
+    sig_dsli = np.where(
+        has_invoice,
+        (df["aging_days_since_last_invoice"] / 180).clip(0, 1),
+        0.5,
+    )
 
     df["aging_risk_score"] = (
         0.35 * sig_dslp +

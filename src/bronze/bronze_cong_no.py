@@ -86,6 +86,8 @@ _CHITIET_LABEL_MAP: dict[str, str] = {
 }
 
 _SUMMARY_RE = re.compile(r"^(CỘNG|TỔNG\s*CỘNG)$", re.IGNORECASE)
+# Variant-B group-header pattern: "Tên khách hàng: COMPANY NAME"
+_CHITIET_B_GRP_RE = re.compile(r"^Tên khách hàng:\s*", re.IGNORECASE)
 
 
 # ─── Path resolution ──────────────────────────────────────────────────────────
@@ -116,9 +118,12 @@ def _resolve_paths(company_id: str | None) -> tuple[str, str]:
 def _detect_format(df: pd.DataFrame) -> str:
     """Return 'tuoi_no' or 'chitiet'.
 
-    Checks column names first (when excel_to_raw skiprows landed on the header row),
-    then scans the first 10 cell rows (when skiprows=0 was used).
+    Title check first: tuoi_no exports carry the MISA report title as col-0 name.
+    Without the title guard, the internal header row inside a tuoi_no file
+    (which contains "Tên khách hàng") would incorrectly trigger chitiet.
     """
+    if "PHÂN TÍCH CÔNG NỢ" in str(df.columns[0]).upper():
+        return "tuoi_no"
     if any("Tên khách hàng" in str(c) for c in df.columns):
         return "chitiet"
     for val in df.iloc[:min(10, len(df))].values.flatten():
@@ -221,7 +226,7 @@ def _parse_tuoi_no(df: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFram
     standalone function to allow format dispatch. No behavioral changes except
     snapshot_date now uses today() instead of hardcoded 2025-12-31.
     """
-    df = df.iloc[9:].reset_index(drop=True)
+    df = df.iloc[5:].reset_index(drop=True)
     df = df.rename(columns={df.columns[0]: "customer_code"})
     df = df.rename(columns=COLUMN_MAP)
     df = df[["customer_code"] + list(COLUMN_MAP.values())]
@@ -262,13 +267,123 @@ def _parse_tuoi_no(df: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFram
     return df
 
 
+def _parse_chitiet_b(df_raw: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFrame:
+    """Parse MISA 'Chi tiết công nợ phải thu' — variant B (skiprows=7).
+
+    Structure:
+    - Named columns: 'Ngày hạch toán', 'Diễn giải', ..., 'Số dư', 'Unnamed: 11'
+    - Row 0: sub-header (Nợ/Có labels) — skipped.
+    - Group headers: col 0 = "Tên khách hàng: CUSTOMER_NAME"
+    - Per-customer closing balance: 'Cộng' row → 'Số dư' column (Nợ side).
+    - Grand-total 'Cộng' row identified by missing 'TK công nợ' — dropped.
+    """
+    COL_DATE = df_raw.columns[0]   # "Ngày hạch toán" — also holds group headers
+    COL_DG   = "Diễn giải"
+    COL_NO   = "Số dư"             # Nợ (receivable) balance
+    COL_TK   = "TK công nợ"        # "131" for real rows; NaN for grand-total row
+
+    # Skip sub-header row (row 0: Nợ/Có labels for Phát sinh / Số dư)
+    data = df_raw.iloc[1:].copy().reset_index(drop=True)
+
+    # Identify group-header rows
+    is_grp = data[COL_DATE].astype(str).apply(lambda v: bool(_CHITIET_B_GRP_RE.match(v)))
+
+    # Extract and forward-fill customer name from group-header rows
+    data["_cust_raw"] = data[COL_DATE].where(is_grp, other=None)
+    data["_cust_raw"] = data["_cust_raw"].apply(
+        lambda v: _CHITIET_B_GRP_RE.sub("", str(v)).strip() if pd.notna(v) else None
+    )
+    data["_cust_raw"] = data["_cust_raw"].ffill()
+
+    # Remove group-header rows (they carry no numeric data)
+    data = data[~is_grp].copy()
+
+    # Drop the grand-total 'Cộng' row: it has no TK công nợ value.
+    # Per-customer rows always have TK công nợ = "131".
+    if COL_TK in data.columns:
+        tk_present = data[COL_TK].astype(str).str.strip().apply(
+            lambda v: v not in ("", "nan", "<NA>", "None")
+        )
+        data = data[tk_present].copy()
+
+    # Drop rows with no assigned customer
+    data = data[
+        data["_cust_raw"].notna() &
+        data["_cust_raw"].astype(str).str.strip().ne("")
+    ].copy()
+
+    # Normalised key
+    data["_cust_std"] = (
+        data["_cust_raw"].astype(str)
+        .str.replace(r"\s+", " ", regex=True)
+        .str.strip()
+        .str.upper()
+    )
+
+    # Numeric Nợ balance
+    data["_no_val"] = pd.to_numeric(data[COL_NO], errors="coerce").fillna(0.0)
+
+    # Extract total_debt per customer from the 'Cộng' row
+    debt: dict[str, float] = {}
+    for cust_std, grp in data.groupby("_cust_std", sort=False):
+        cong = grp[grp[COL_DG].astype(str).str.strip().str.lower() == "cộng"]
+        if not cong.empty:
+            debt[str(cust_std)] = float(cong["_no_val"].iloc[-1])
+        else:
+            # Fallback: last non-zero Nợ balance in the group
+            nonzero = grp["_no_val"][grp["_no_val"] > 0]
+            debt[str(cust_std)] = float(nonzero.iloc[-1]) if not nonzero.empty else 0.0
+
+    # One row per customer
+    df_out = (
+        data.drop_duplicates(subset=["_cust_std"])
+        [["_cust_raw", "_cust_std"]]
+        .rename(columns={"_cust_raw": "customer_name"})
+        .copy()
+        .reset_index(drop=True)
+    )
+    df_out["total_debt"] = df_out["_cust_std"].map(debt).fillna(0.0)
+
+    print(f"[INFO] Chi tiết B: {len(df_out)} customers extracted")
+    print(f"[INFO] Total debt sum: {df_out['total_debt'].sum():,.0f}")
+
+    def _make_code(name: str) -> str:
+        h = hashlib.md5(name.strip().upper().encode("utf-8")).hexdigest()[:8].upper()
+        return f"KH_{h}"
+
+    df_out["customer_code"] = df_out["customer_name"].apply(_make_code)
+    df_out["entity_type"] = "customer"
+    df_out["snapshot_date"] = snapshot_date.date()
+    df_out["customer_name_std"] = df_out["_cust_std"]
+    df_out = df_out.drop(columns=["_cust_std"])
+    df_out["address"] = ""
+
+    for col in [
+        "no_due_date_debt",
+        "before_due_0_30", "before_due_31_60", "before_due_61_90",
+        "before_due_91_120", "before_due_over_120", "before_due_total",
+        "overdue_1_30", "overdue_31_60", "overdue_61_90",
+        "overdue_91_120", "overdue_over_120", "overdue_total",
+    ]:
+        df_out[col] = 0.0
+
+    return df_out
+
+
 def _parse_chitiet(df_raw: pd.DataFrame, snapshot_date: pd.Timestamp) -> pd.DataFrame:
     """Parse MISA 'Chi tiết công nợ phải thu khách hàng' format.
 
-    Handles two variants depending on which skiprows was used in excel_to_raw:
-      - 'Tên khách hàng' in column names → sub-header is row 0, data from row 1.
-      - 'Tên khách hàng' in row values   → locate header row dynamically.
+    Dispatches to sub-variant:
+      Variant B: col 0 has 'Tên khách hàng: NAME' group-header rows (skiprows=7).
+      Variant A: 'Tên khách hàng' appears as a column name or in row values (skiprows=0).
     """
+    # ── Variant B: named columns, group headers carry customer name ─────────
+    if df_raw.iloc[:min(20, len(df_raw)), 0].astype(str).apply(
+        lambda v: bool(_CHITIET_B_GRP_RE.match(v))
+    ).any():
+        return _parse_chitiet_b(df_raw, snapshot_date)
+
+    # ── Variant A (original logic) ──────────────────────────────────────────
     # ── 1. Locate main header and sub-header ──────────────────────────────
     if any("Tên khách hàng" in str(c) for c in df_raw.columns):
         header_vals = list(df_raw.columns)

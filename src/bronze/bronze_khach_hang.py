@@ -60,13 +60,19 @@ def main():
     df = spark.read.parquet(raw_path)
     _validate_schema(df)
 
+    phone_expr = (
+        F.col("Điện thoại")
+        if "Điện thoại" in df.columns
+        else F.lit(None).cast("string")
+    )
+
     df = df.select(
         F.col("Mã khách hàng").alias("customer_id"),
         F.col("Tên khách hàng").alias("customer_name"),
         F.col("Địa chỉ").alias("address"),
         F.col("Công nợ").alias("balance_raw"),
         F.col("Mã số thuế").alias("tax_code"),
-        F.col("Điện thoại").alias("phone")
+        phone_expr.alias("phone"),
     )
 
     # chuẩn hóa tên

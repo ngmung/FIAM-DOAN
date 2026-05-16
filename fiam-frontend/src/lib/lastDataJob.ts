@@ -26,7 +26,7 @@ export type LastDataJob = {
 export function categoryToLabel(category: string): string {
   const m: Record<string, string> = {
     sales: "Bán hàng & Doanh thu",
-    payment: "Thu tiền & Công nợ",
+    payment: "Thu tiền & Ngân hàng",
     master: "Danh mục khách hàng",
     aging: "Công nợ",
   }

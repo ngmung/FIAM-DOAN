@@ -74,7 +74,7 @@ import { JobLogDrawer } from "@/components/data-ingestion/JobLogDrawer"
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-type DataCategory = "sales" | "payment" | "master"
+type DataCategory = "sales" | "payment" | "master" | "aging"
 type FileRowStatus = "draft" | "received"
 type PipelineStepState = "pending" | "running" | "done" | "failed" | "skipped"
 type StepUiState = "done" | "running" | "pending" | "error"
@@ -113,14 +113,16 @@ const UPLOAD_STEPS = [
 
 const CATEGORY_META: { id: DataCategory; label: string; hint: string; icon: typeof TrendingUp }[] = [
   { id: "sales", label: "Bán hàng & Doanh thu", hint: "Excel, CSV · Báo cáo bán hàng, hóa đơn, bảng kê doanh thu.", icon: TrendingUp },
-  { id: "payment", label: "Thu tiền & Công nợ", hint: "Excel, CSV · Phiếu thu, ngân hàng, công nợ phải thu.", icon: Wallet },
+  { id: "payment", label: "Thu tiền & Ngân hàng", hint: "Excel, CSV · Phiếu thu tiền mặt, phiếu thu chuyển khoản, sao kê ngân hàng.", icon: Wallet },
   { id: "master", label: "Danh mục khách hàng", hint: "Excel, CSV · Mã KH, tên, nhóm phân khúc.", icon: Users },
+  { id: "aging", label: "Công nợ", hint: "Excel · Phân tích công nợ theo tuổi nợ hoặc Chi tiết công nợ phải thu khách hàng từ MISA.", icon: FileSpreadsheet },
 ]
 
 const TEMPLATE_HEADERS: Record<DataCategory, string[]> = {
   sales: ["Invoice ID", "Date", "Customer ID", "Customer Name", "Total Amount", "Status"],
   payment: ["Payment ID", "Date", "Customer ID", "Amount", "Method", "Note"],
   master: ["Customer ID", "Customer Name", "Segment", "Phone", "Tax Code"],
+  aging: ["Mã khách hàng", "Tên khách hàng", "Nợ đầu kỳ", "Phát sinh Nợ", "Phát sinh Có", "Dư cuối kỳ"],
 }
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -741,7 +743,7 @@ export function DataIngestionPage() {
                 {/* Category selector */}
                 <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-4 sm:p-5">
                   <h2 className="text-sm font-bold text-gray-900">Chọn loại dữ liệu</h2>
-                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-4">
                     {CATEGORY_META.map((c) => {
                       const Icon = c.icon
                       const sel = category === c.id

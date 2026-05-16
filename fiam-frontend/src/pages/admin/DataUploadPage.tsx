@@ -72,8 +72,8 @@ const CATEGORY_META: {
   },
   {
     id: "payment",
-    label: "Thu tiền & Công nợ",
-    hint: "Excel, CSV · Phiếu thu, ngân hàng, công nợ phải thu.",
+    label: "Thu tiền & Ngân hàng",
+    hint: "Excel, CSV · Phiếu thu tiền mặt, phiếu thu chuyển khoản, sao kê ngân hàng.",
     icon: Wallet,
   },
   {

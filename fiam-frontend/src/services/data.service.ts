@@ -1,7 +1,7 @@
 import apiClient from "@/lib/axios"
 import type { AxiosError } from "axios"
 
-export type DataUploadCategory = "sales" | "payment" | "master"
+export type DataUploadCategory = "sales" | "payment" | "master" | "aging"
 
 export type UploadSavedMeta = {
   name: string

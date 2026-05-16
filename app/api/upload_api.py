@@ -38,7 +38,9 @@ SYNC_LANDING_NAMES = {
     "sales": ["Ban_hang.xlsx"],
     "payment": ["Thu_tien_gui.xlsx", "Thu_tien_mat.xlsx"],
     "master": ["Danh_sach_khach_hang.xlsx"],
-    "aging": ["Cong_no_tuoi_no.xlsx"],
+    # aging supports two MISA formats; each gets its own canonical landing name
+    # so excel_to_raw can apply the correct skiprows per format.
+    "aging": ["Cong_no_tuoi_no.xlsx", "Chi_tiet_cong_no_phai_thu_khach_hang.xlsx"],
 }
 
 MART_OUTPUT_COLS = [
@@ -221,11 +223,16 @@ def _sync_uploads_to_landing(company_id) -> dict:
             ]
             return pool[0] if pool else files[0]
         if tn == "cong_no_tuoi_no.xlsx":
+            # Tuổi nợ (aging pivot) files only — exclude chi_tiet variant
             pool = [
                 f for f in files
-                if any(k in _norm_name(f) for k in ("cong_no", "tuoi_no", "phan_tich", "chi_tiet"))
+                if any(k in _norm_name(f) for k in ("tuoi_no", "phan_tich"))
+                or ("cong_no" in _norm_name(f) and "chi_tiet" not in _norm_name(f))
             ]
-            return pool[0] if pool else files[0]
+            return pool[0] if pool else None
+        if tn == "chi_tiet_cong_no_phai_thu_khach_hang.xlsx":
+            pool = [f for f in files if "chi_tiet" in _norm_name(f)]
+            return pool[0] if pool else None
         if tn == "thu_tien_mat.xlsx":
             pool = [
                 f for f in files
@@ -506,7 +513,8 @@ def run_ingestion():
 
     upload_batch_id = str(request.args.get("upload_batch_id") or request.args.get("uploadBatchId") or "").strip()
     if not upload_batch_id:
-        upload_batch_id = str(sync.get("copied", [{}])[0].get("from", "")).split("\\")[-1] or "manual"
+        _first_copy_from = str(sync.get("copied", [{}])[0].get("from", "") or "")
+        upload_batch_id = Path(_first_copy_from).name if _first_copy_from else "manual"
     idempotency_key = f"{company_id}:{upload_batch_id}"
     active_job = _find_active_job_by_key(idempotency_key)
     if active_job:

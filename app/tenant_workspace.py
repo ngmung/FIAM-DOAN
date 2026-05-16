@@ -65,7 +65,7 @@ def ensure_company_workspace(company_id: str) -> Path:
     cid = str(company_id).strip()
     root = get_company_dir(cid)
     root.mkdir(parents=True, exist_ok=True)
-    for cat in ("sales", "payment", "master"):
+    for cat in ("sales", "payment", "master", "aging"):
         (root / "uploads" / cat).mkdir(parents=True, exist_ok=True)
     (root / "landing").mkdir(parents=True, exist_ok=True)
     (root / "raw").mkdir(parents=True, exist_ok=True)
@@ -151,7 +151,11 @@ def sync_tenant_record_from_disk(company_id: str) -> dict[str, Any]:
     on["sales_uploaded"] = _has_files(root / "uploads" / "sales")
     on["payment_uploaded"] = _has_files(root / "uploads" / "payment")
     on["master_uploaded"] = _has_files(root / "uploads" / "master")
-    pipe["uploaded"] = bool(on["sales_uploaded"] or on["payment_uploaded"] or on["master_uploaded"])
+    on["aging_uploaded"] = _has_files(root / "uploads" / "aging")
+    pipe["uploaded"] = bool(
+        on["sales_uploaded"] or on["payment_uploaded"]
+        or on["master_uploaded"] or on["aging_uploaded"]
+    )
 
     mart_ok = _has_mart(cid)
     pipe["mart_generated"] = mart_ok
