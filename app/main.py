@@ -1,6 +1,8 @@
 from api.auth_api import app
 from services.db_service import get_env, validate_required_env
 from services.invitation_service import ensure_invitations_table
+from services.etl_jobs_service import ensure_etl_jobs_table
+from services.password_migration_service import migrate_all as _migrate_passwords
 
 
 def _boot_check() -> None:
@@ -33,8 +35,18 @@ def _run_migrations() -> None:
         ensure_invitations_table()
         print("[FIAM boot] DB migrations OK (invitations table ready)", flush=True)
     except Exception as exc:
-        # Non-fatal: log and continue — the table will auto-create on first request
-        print(f"[FIAM boot] Migration warning (will retry on first use): {exc}", flush=True)
+        print(f"[FIAM boot] Migration warning (invitations): {exc}", flush=True)
+    try:
+        ensure_etl_jobs_table()
+        print("[FIAM boot] DB migrations OK (etl_jobs table ready)", flush=True)
+    except Exception as exc:
+        print(f"[FIAM boot] Migration warning (etl_jobs): {exc}", flush=True)
+    try:
+        n = _migrate_passwords()
+        if n:
+            print(f"[FIAM boot] Migrated {n} plaintext password(s) → bcrypt", flush=True)
+    except Exception as exc:
+        print(f"[FIAM boot] Password migration warning: {exc}", flush=True)
 
 
 _boot_check()

@@ -1,0 +1,22 @@
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "I"]
+ignore = [
+    "E501",  # line too long — handled per-file where needed
+    "F401",  # imported but unused — many re-exports & conditional imports
+    "E402",  # module level import not at top — test files do sys.path setup first
+    "W291",  # trailing whitespace — formatting concern
+    "I001",  # import sorting — enforced separately if needed
+]
+
+exclude = [
+    "src/test_*.py",
+    ".venv",
+    "dist",
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["F811"]   # redefinition of unused name (fixtures shadow builtins)
+"app/**/__init__.py" = ["F401"]

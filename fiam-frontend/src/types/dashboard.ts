@@ -172,19 +172,68 @@ export type SimulationInputs = {
   delay_improve_days: number
 }
 
-export type SimulationResponse = {
+export type WaterfallPoint = {
+  name: string
+  start: number
+  value: number
+  end: number
+  type: "baseline" | "positive" | "negative" | "total"
+}
+
+export type ScenarioResult = {
   inputs: SimulationInputs
+  cashflow_30d_billion: number
+  delta_cashflow_billion: number
+  implied_recovery_billion: number
+  waterfall: WaterfallPoint[]
+}
+
+export type SimulationResponse = {
   baseline: {
     cashflow_30d_billion: number
     confidence: number
     total_gap_billion: number
   }
+  presets: {
+    conservative: ScenarioResult
+    moderate: ScenarioResult
+    aggressive: ScenarioResult
+  }
+  custom: ScenarioResult
+  // legacy fields kept for backward compat
+  inputs: SimulationInputs
   scenario: {
     cashflow_30d_billion: number
     delta_cashflow_billion: number
     implied_recovery_billion: number
   }
   assumptions: string[]
+}
+
+// ═══════════ SHAP (GET /dashboard/risk-explain?type=global|beeswarm|dependence) ═══════════
+export type SHAPGlobalBar = {
+  rank: number
+  feature: string
+  label: string
+  mean_abs_shap: number
+  mean_shap: number
+}
+
+export type SHAPBeeswarmPoint = {
+  feature: string
+  label: string
+  shap_value: number
+  predicted_prob: number
+  customer_id: string
+}
+
+export type SHAPDependencePoint = {
+  feature: string
+  label: string
+  shap_value: number
+  predicted_prob: number
+  customer_id: string
+  customer_name: string
 }
 
 // ═══════════ Activity / notifications ═══════════

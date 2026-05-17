@@ -48,8 +48,16 @@ def main():
     pdf["snapshot_date"] = pd.to_datetime(pdf["snapshot_date"], errors="coerce")
     pdf["month"] = pdf["month"].astype(str)
 
+    # H5: Log bất kỳ NaN/Inf nào xuất hiện sau coerce — đây là dấu hiệu dữ liệu gold bị lỗi
     for c in FEATURE_COLS:
-        pdf[c] = pd.to_numeric(pdf[c], errors="coerce").fillna(0.0)
+        raw   = pdf[c].copy()
+        coerced = pd.to_numeric(raw, errors="coerce")
+        n_nan = int(coerced.isna().sum())
+        n_inf = int(np.isinf(coerced.fillna(0)).sum())
+        if n_nan > 0 or n_inf > 0:
+            print(f"[train_model_v2] WARN: feature '{c}' — NaN={n_nan}, Inf={n_inf} "
+                  f"(sẽ điền 0.0 — kiểm tra gold pipeline)", flush=True)
+        pdf[c] = coerced.replace([np.inf, -np.inf], np.nan).fillna(0.0)
     pdf[TARGET_COL] = pd.to_numeric(pdf[TARGET_COL], errors="coerce").fillna(0).astype(int)
     pdf = pdf.dropna(subset=["snapshot_date"]).copy()
     pdf = pdf.sort_values("snapshot_date").reset_index(drop=True)
@@ -61,6 +69,15 @@ def main():
 
     if train_df.empty or test_df.empty:
         raise ValueError("Train hoặc Test set rỗng. Kiểm tra lại snapshot_date.")
+
+    # H6: Verify no date overlap between train and test
+    _train_max = train_df["snapshot_date"].max()
+    _test_min  = test_df["snapshot_date"].min()
+    if _train_max >= _test_min:
+        raise ValueError(
+            f"[H6] Temporal leakage: train max={_train_max} >= test min={_test_min}. "
+            "Điều chỉnh lại train/test cutoff."
+        )
 
     print("=== TRAIN / TEST SIZE ===")
     print(f"Train rows: {len(train_df)}  |  months: {sorted(train_df['month'].unique())}")

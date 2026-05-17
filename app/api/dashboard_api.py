@@ -112,6 +112,15 @@ def _require_auth():
     if not user:
         return None, (jsonify({"ok": False, "message": "Unauthorized"}), 401)
 
+
+def _assert_role(user: dict, *allowed: str):
+    """Return a 403 tuple if the user's role is not in *allowed. SuperAdmin always passes."""
+    role = str(user.get("role") or "")
+    if role == "SuperAdmin" or role in allowed:
+        return None
+    allowed_str = " / ".join(allowed)
+    return jsonify({"ok": False, "message": f"Forbidden — cần quyền: {allowed_str}"}), 403
+
     user = dict(user)
     cid = user.get("company_id")
     if cid is not None and cid != "":
@@ -2636,6 +2645,8 @@ def post_task_custom():
     user, err = _require_auth()
     if err:
         return err
+    if role_err := _assert_role(user, "CompanyAdmin", "Manager"):
+        return role_err
 
     body = request.get_json(force=True, silent=True) or {}
     title = (body.get("title") or "").strip()
@@ -2693,6 +2704,8 @@ def post_tasks_recovery_batch():
     user, err = _require_auth()
     if err:
         return err
+    if role_err := _assert_role(user, "CompanyAdmin", "Manager"):
+        return role_err
 
     body = request.get_json(force=True, silent=True) or {}
     n = _safe_int(body.get("limit", 3), 3)
@@ -2790,6 +2803,8 @@ def export_dashboard_summary():
     user, err = _require_auth()
     if err:
         return err
+    if role_err := _assert_role(user, "CompanyAdmin", "Accountant", "Manager"):
+        return role_err
 
     cid = user["company_id"]
     role = str(user.get("role") or "")
@@ -2869,6 +2884,75 @@ def export_dashboard_summary():
             "data": payload,
         })
 
+    date_str = datetime.now().strftime("%Y%m%d")
+
+    if fmt == "xlsx":
+        try:
+            import openpyxl
+            from openpyxl.styles import Font, PatternFill, Alignment
+        except ImportError:
+            return jsonify({"ok": False, "message": "openpyxl chưa cài (pip install openpyxl)"}), 500
+
+        wb = openpyxl.Workbook()
+        _hfont = Font(bold=True, color="FFFFFF")
+        _hfill = PatternFill("solid", fgColor="4F46E5")
+
+        def _hrow(sheet, cols):
+            sheet.append(cols)
+            r = sheet.max_row
+            for ci in range(1, len(cols) + 1):
+                cell = sheet.cell(r, ci)
+                cell.font = _hfont
+                cell.fill = _hfill
+                cell.alignment = Alignment(horizontal="center")
+
+        ws1 = wb.active
+        ws1.title = "KPI"
+        _hrow(ws1, ["FIAM — Báo cáo tóm tắt"])
+        ws1.append(["company_id", str(cid)])
+        ws1.append(["role", role])
+        ws1.append(["Xuất lúc", datetime.now().strftime("%d/%m/%Y %H:%M")])
+        ws1.append([])
+        _hrow(ws1, ["Chỉ số KPI", "Giá trị"])
+        ws1.append(["Doanh thu (tích lũy)", fmt_vnd_short(total_cumulative_sales)])
+        ws1.append(["Công nợ phải thu", fmt_vnd_short(outstanding_debt)])
+        ws1.append(["Tỷ lệ nợ chưa thu / DT (%)", f"{overdue_rate:.1f}%"])
+        ws1.append(["Số KH risk score > 70", high_risk])
+        ws1.append([])
+        _hrow(ws1, ["Thông tin vai trò", "Giá trị"])
+        for k, v in section.items():
+            ws1.append([k, str(v)])
+        ws1.column_dimensions["A"].width = 36
+        ws1.column_dimensions["B"].width = 24
+
+        ws2 = wb.create_sheet("Top Rủi Ro")
+        _hrow(ws2, ["#", "customer_id", "Tên khách hàng", "Doanh thu (VNĐ)", "Nợ tồn (VNĐ)", "Risk Score"])
+        for r in top:
+            ws2.append([r["rank"], r["customer_id"], r["name"],
+                        r["total_debt"], r["overdue_debt"], r["risk_score"]])
+        for col, w_px in zip("ABCDEF", [6, 18, 32, 18, 18, 12]):
+            ws2.column_dimensions[col].width = w_px
+
+        if view == "full":
+            ws3 = wb.create_sheet("Nhiệm vụ")
+            _hrow(ws3, ["Tiêu đề", "Ưu tiên", "Trạng thái", "Người phụ trách"])
+            for t in tasks[:200]:
+                ws3.append([t.get("title"), t.get("priority"),
+                             t.get("status"), t.get("assignee")])
+            for col, w_px in zip("ABCD", [40, 14, 18, 22]):
+                ws3.column_dimensions[col].width = w_px
+
+        buf_xlsx = io.BytesIO()
+        wb.save(buf_xlsx)
+        buf_xlsx.seek(0)
+        return Response(
+            buf_xlsx.getvalue(),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f'attachment; filename="fiam_summary_{cid}_{date_str}.xlsx"',
+            },
+        )
+
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["FIAM Command Center — báo cáo tóm tắt"])
@@ -2907,7 +2991,7 @@ def export_dashboard_summary():
         payload.encode("utf-8"),
         mimetype="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="fiam_summary_{cid}.csv"',
+            "Content-Disposition": f'attachment; filename="fiam_summary_{cid}_{date_str}.csv"',
         },
     )
 
@@ -4614,6 +4698,26 @@ def get_risk_explain():
     user, err = _require_auth()
     if err:
         return err
+
+    explain_type = (request.args.get("type") or "").strip().lower()
+
+    if explain_type in ("global", "beeswarm", "dependence"):
+        from services.shap_service import (
+            get_global_bar_data,
+            get_beeswarm_data,
+            get_dependence_data,
+        )
+        cid = user["company_id"]
+        if explain_type == "global":
+            return jsonify({"ok": True, "data": get_global_bar_data(cid)})
+        if explain_type == "beeswarm":
+            return jsonify({"ok": True, "data": get_beeswarm_data(cid)})
+        # dependence
+        feature = (request.args.get("feature") or "").strip()
+        if not feature:
+            return jsonify({"ok": False, "message": "feature param required"}), 400
+        return jsonify({"ok": True, "data": get_dependence_data(cid, feature)})
+
     df = load_dashboard_csv(user["company_id"], user.get("role"))
     if df.empty:
         return jsonify({
@@ -4639,22 +4743,63 @@ def get_risk_explain():
     return jsonify({"ok": True, "data": out})
 
 
+_SIMULATION_PRESETS: dict[str, dict] = {
+    "conservative": {"overdue_relief_pct": 10.0, "collection_boost_pct":  5.0, "delay_improve_days":  5.0},
+    "moderate":     {"overdue_relief_pct": 20.0, "collection_boost_pct": 15.0, "delay_improve_days": 15.0},
+    "aggressive":   {"overdue_relief_pct": 40.0, "collection_boost_pct": 30.0, "delay_improve_days": 30.0},
+}
+
+
+def _compute_scenario_result(
+    base_cf_b: float,
+    total_gap: float,
+    overdue_relief_pct: float,
+    collection_boost_pct: float,
+    delay_improve_days: float,
+) -> dict:
+    recovery_b = round((total_gap * (overdue_relief_pct / 100) * 0.22) / 1e9, 4)
+    cf_mult_boost = 1.0 + collection_boost_pct / 100
+    cf_mult_delay = 1.0 + min(0.2, delay_improve_days / 120)
+    scenario_cf_b = round(max(0.0, base_cf_b * cf_mult_boost * cf_mult_delay + recovery_b * 0.6), 4)
+    delta_cf = round(scenario_cf_b - base_cf_b, 4)
+
+    boost_val   = round(base_cf_b * (collection_boost_pct / 100), 4)
+    delay_val   = round(base_cf_b * cf_mult_boost * min(0.2, delay_improve_days / 120), 4)
+    overdue_val = round(recovery_b * 0.6, 4)
+
+    c1 = base_cf_b
+    c2 = round(c1 + boost_val, 4)
+    c3 = round(c2 + delay_val, 4)
+
+    waterfall = [
+        {"name": "Cơ sở",             "start": 0.0, "value": base_cf_b,    "end": c1,             "type": "baseline"},
+        {"name": "Tăng thu hồi",       "start": c1,  "value": boost_val,   "end": c2,             "type": "positive" if boost_val   >= 0 else "negative"},
+        {"name": "Cải thiện trễ hạn",  "start": c2,  "value": delay_val,   "end": c3,             "type": "positive" if delay_val   >= 0 else "negative"},
+        {"name": "Thu hồi nợ QH",      "start": c3,  "value": overdue_val, "end": round(c3 + overdue_val, 4), "type": "positive" if overdue_val >= 0 else "negative"},
+        {"name": "Kịch bản",           "start": 0.0, "value": scenario_cf_b, "end": scenario_cf_b, "type": "total"},
+    ]
+
+    return {
+        "cashflow_30d_billion":     scenario_cf_b,
+        "delta_cashflow_billion":   delta_cf,
+        "implied_recovery_billion": recovery_b,
+        "waterfall":                waterfall,
+    }
+
+
 @dashboard_bp.route("/simulation", methods=["POST"])
 def post_simulation():
     user, err = _require_auth()
     if err:
         return err
     body = request.get_json() or {}
-    overdue_relief_pct = float(body.get("overdue_relief_pct", 0))
-    collection_boost_pct = float(body.get("collection_boost_pct", 0))
-    delay_improve_days = float(body.get("delay_improve_days", 0))
-
-    overdue_relief_pct = max(-50, min(50, overdue_relief_pct))
-    collection_boost_pct = max(-30, min(40, collection_boost_pct))
-    delay_improve_days = max(0, min(45, delay_improve_days))
+    overdue_relief_pct   = max(-50.0, min(50.0,  float(body.get("overdue_relief_pct",   0))))
+    collection_boost_pct = max(-30.0, min(40.0,  float(body.get("collection_boost_pct", 0))))
+    delay_improve_days   = max(  0.0, min(45.0,  float(body.get("delay_improve_days",   0))))
 
     df = load_dashboard_csv(user["company_id"], user.get("role"))
     latest = get_latest_per_customer(df) if not df.empty else pd.DataFrame()
+
     total_gap = 0.0
     if not latest.empty and "collection_gap" in latest.columns:
         total_gap = float(pd.to_numeric(latest["collection_gap"], errors="coerce").fillna(0).clip(lower=0).sum())
@@ -4665,8 +4810,7 @@ def post_simulation():
         monthly_payment = df.groupby("month")["total_payment"].sum().sort_index()
         if len(monthly_payment) >= 2:
             recent_n = min(3, len(monthly_payment))
-            avg_monthly_payment = float(monthly_payment.tail(recent_n).mean())
-            base_cf_b = round(avg_monthly_payment / 1e9, 4)
+            base_cf_b = round(float(monthly_payment.tail(recent_n).mean()) / 1e9, 4)
             if len(monthly_payment) >= 3:
                 last_3 = monthly_payment.tail(3)
                 mean_val = float(last_3.mean())
@@ -4675,28 +4819,38 @@ def post_simulation():
                     cv = std_val / mean_val
                     base_confidence = float(max(60, min(95, 95 - cv * 70)))
 
-    recovery_from_overdue_b = round((total_gap * (overdue_relief_pct / 100) * 0.22) / 1e9, 4)
-    cf_mult = (1 + collection_boost_pct / 100) * (1 + min(0.2, delay_improve_days / 120))
-    scenario_cf_b = round(max(0, base_cf_b * cf_mult + recovery_from_overdue_b * 0.6), 4)
-    delta_cf = round(scenario_cf_b - base_cf_b, 4)
+    baseline = {
+        "cashflow_30d_billion": base_cf_b,
+        "confidence": round(base_confidence, 0),
+        "total_gap_billion": round(total_gap / 1e9, 4),
+    }
+
+    presets = {
+        name: {"inputs": inp, **_compute_scenario_result(base_cf_b, total_gap, **inp)}
+        for name, inp in _SIMULATION_PRESETS.items()
+    }
+
+    custom_result = _compute_scenario_result(
+        base_cf_b, total_gap, overdue_relief_pct, collection_boost_pct, delay_improve_days
+    )
+    custom_inputs = {
+        "overdue_relief_pct":   overdue_relief_pct,
+        "collection_boost_pct": collection_boost_pct,
+        "delay_improve_days":   delay_improve_days,
+    }
 
     return jsonify({
         "ok": True,
         "data": {
-            "inputs": {
-                "overdue_relief_pct": overdue_relief_pct,
-                "collection_boost_pct": collection_boost_pct,
-                "delay_improve_days": delay_improve_days,
-            },
-            "baseline": {
-                "cashflow_30d_billion": base_cf_b,
-                "confidence": round(base_confidence, 0),
-                "total_gap_billion": round(total_gap / 1e9, 4),
-            },
+            "baseline": baseline,
+            "presets":  presets,
+            "custom":   {"inputs": custom_inputs, **custom_result},
+            # legacy fields kept for backward compatibility
+            "inputs":   custom_inputs,
             "scenario": {
-                "cashflow_30d_billion": scenario_cf_b,
-                "delta_cashflow_billion": delta_cf,
-                "implied_recovery_billion": recovery_from_overdue_b,
+                "cashflow_30d_billion":     custom_result["cashflow_30d_billion"],
+                "delta_cashflow_billion":   custom_result["delta_cashflow_billion"],
+                "implied_recovery_billion": custom_result["implied_recovery_billion"],
             },
             "assumptions": [
                 "Mô hình đơn giản cho demo: thu từ giảm nợ quá hạn ~22% × % giảm overdue.",

@@ -21,6 +21,7 @@ import {
   useCreateCustomTask,
   useCreateRecoveryTasks,
   useExportSummaryCsv,
+  useExportSummaryXlsx,
   useTopRisk,
 } from "@/hooks/useDashboard"
 import type { CopilotResponse } from "@/types/dashboard"
@@ -113,9 +114,11 @@ function AiBubble({
   onCreateTask,
   onCreateRecovery,
   onExportCsv,
+  onExportXlsx,
   onFollowUp,
   recoveryPending,
   exportPending,
+  xlsxPending,
 }: {
   msg: ChatMessage
   topRiskName?: string
@@ -125,9 +128,11 @@ function AiBubble({
   onCreateTask: (messageId: string, title: string) => void
   onCreateRecovery: () => void
   onExportCsv: () => void
+  onExportXlsx: () => void
   onFollowUp: (q: string) => void
   recoveryPending: boolean
   exportPending: boolean
+  xlsxPending: boolean
 }) {
   const createTask = useCreateCustomTask()
 
@@ -297,6 +302,16 @@ function AiBubble({
               >
                 {exportPending ? "Đang tải…" : "Xuất báo cáo"}
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={xlsxPending}
+                className="text-[11px] normal-case tracking-normal font-medium border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                onClick={onExportXlsx}
+              >
+                {xlsxPending ? "Đang tải…" : "Xuất Excel"}
+              </Button>
               <Link to="/admin/risk-customers">
                 <Button
                   type="button"
@@ -339,6 +354,7 @@ export default function AICopilotBox({
   const askCopilotV2 = useAskCopilotV2()
   const recovery     = useCreateRecoveryTasks()
   const exportCsv    = useExportSummaryCsv()
+  const exportXlsx   = useExportSummaryXlsx()
   const { data: topRisk } = useTopRisk(1)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -452,6 +468,15 @@ export default function AICopilotBox({
     })
   }
 
+  const handleExportXlsx = () => {
+    exportXlsx.mutate(undefined, {
+      onSuccess: () =>
+        addToast({ type: "info", title: "Đã tải Excel tóm tắt KPI + top rủi ro từ server." }),
+      onError: () =>
+        addToast({ type: "error", title: "Xuất Excel thất bại.", subtitle: "Kiểm tra đăng nhập và API." }),
+    })
+  }
+
   const handleTaskCreated = (messageId: string, title: string) => {
     setMessages((prev) =>
       prev.map((m) => (m.id === messageId ? { ...m, taskCreated: true } : m))
@@ -548,9 +573,11 @@ export default function AICopilotBox({
                 onCreateTask={handleTaskCreated}
                 onCreateRecovery={handleRecovery}
                 onExportCsv={handleExportCsv}
+                onExportXlsx={handleExportXlsx}
                 onFollowUp={handleSubmit}
                 recoveryPending={recovery.isPending}
                 exportPending={exportCsv.isPending}
+                xlsxPending={exportXlsx.isPending}
               />
             </div>
           ))}

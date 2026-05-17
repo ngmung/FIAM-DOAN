@@ -1,3 +1,4 @@
+
 """
 Bronze layer cho bảng công nợ phải thu.
 Phiên bản PANDAS-ONLY do Python 3.13 chưa tương thích PySpark khi write.

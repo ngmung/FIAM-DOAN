@@ -75,7 +75,12 @@ def main():
         phone_expr.alias("phone"),
     )
 
-    # chuẩn hóa tên
+
+    # chuẩn hóa mã và tên
+    df = df.withColumn(
+        "customer_id",
+        F.upper(F.trim(F.col("customer_id")))
+    )
     df = df.withColumn(
         "customer_name_std",
         F.upper(F.trim(F.regexp_replace(F.col("customer_name"), r"\s+", " ")))
@@ -89,8 +94,27 @@ def main():
 
     # loại null customer
     df = df.filter(F.col("customer_name_std").isNotNull())
+    df = df.filter(F.col("customer_id").isNotNull())
 
-    # deduplicate
+    # Cảnh báo nếu cùng customer_name_std nhưng khác customer_id (dữ liệu gốc mâu thuẫn)
+    from pyspark.sql import functions as _F
+    dup_count = (
+        df.groupBy("customer_name_std")
+          .agg(_F.countDistinct("customer_id").alias("n_ids"))
+          .filter(_F.col("n_ids") > 1)
+          .count()
+    )
+    if dup_count > 0:
+        print(
+            f"[bronze_khach_hang] WARN: {dup_count} customer_name_std có nhiều hơn 1 customer_id "
+            "(dữ liệu nguồn có thể mâu thuẫn). Giữ customer_id nhỏ nhất (alphabetical first).",
+            flush=True,
+        )
+
+    # Sắp xếp trước để chọn deterministic (customer_id nhỏ nhất trong nhóm cùng tên)
+    df = df.orderBy("customer_name_std", "customer_id")
+
+    # deduplicate — giữ 1 row mỗi tên chuẩn hóa
     df = df.dropDuplicates(["customer_name_std"])
 
     df.write.mode("overwrite").parquet(out_path)

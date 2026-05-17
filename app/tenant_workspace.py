@@ -4,10 +4,12 @@ Workspace đa thuê bao: cây thư mục + tenant_status.json (lifecycle EMPTY �
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
 from company_paths import get_company_dir, get_marts_dir
 
 TENANT_STATUS_FILE = "tenant_status.json"
@@ -20,6 +22,13 @@ VALID_TENANT_STATUSES = frozenset({
     "MART_READY",
     "ACTIVE",
 })
+
+_LOCK_TIMEOUT = 10  # giây — đủ dài cho I/O chậm, không block mãi mãi
+
+
+def _status_lock_path(company_id: str) -> Path:
+    """Đường dẫn lock file riêng cho mỗi tenant (không dùng chung với enrichment.lock)."""
+    return get_company_dir(str(company_id).strip()) / "tenant_status.lock"
 
 
 def _utc_now_iso() -> str:
@@ -94,13 +103,23 @@ def read_tenant_record(company_id: str) -> dict[str, Any]:
 
 
 def write_tenant_record(company_id: str, data: dict[str, Any]) -> None:
-    ensure_company_workspace(company_id)
-    path = get_company_dir(str(company_id).strip()) / TENANT_STATUS_FILE
+    """Ghi tenant_status.json theo kiểu atomic: viết vào .tmp rồi os.replace().
+
+    os.replace() là atomic trên cả Linux (rename syscall) và Windows (MoveFileExW),
+    nên reader không bao giờ đọc được file đang viết dở.
+    FileLock là re-entrant — có thể gọi an toàn từ bên trong sync_tenant_record_from_disk.
+    """
+    cid = str(company_id).strip()
+    ensure_company_workspace(cid)
+    path = get_company_dir(cid) / TENANT_STATUS_FILE
     data["updated_at"] = _utc_now_iso()
     if str(data.get("tenant_status") or "") not in VALID_TENANT_STATUSES:
         data["tenant_status"] = "EMPTY"
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    lock = FileLock(str(_status_lock_path(cid)), timeout=_LOCK_TIMEOUT)
+    with lock:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def _has_files(dir_path: Path) -> bool:
@@ -140,55 +159,70 @@ def company_has_mart_on_disk(company_id: str, tax_code: str | None = None) -> bo
 
 
 def sync_tenant_record_from_disk(company_id: str) -> dict[str, Any]:
-    """Đọc JSON, cập nhật pipeline + onboarding từ disk, suy ra tenant_status."""
+    """Đọc JSON, cập nhật pipeline + onboarding từ disk, suy ra tenant_status.
+
+    Toàn bộ read-modify-write được bọc trong FileLock để tránh race condition
+    khi nhiều Gunicorn workers cùng gọi (upload event + dashboard refresh).
+    FileLock là re-entrant nên write_tenant_record bên trong không bị deadlock.
+    """
     cid = str(company_id).strip()
     ensure_company_workspace(cid)
-    rec = read_tenant_record(cid)
-    root = get_company_dir(cid)
-    on = rec.setdefault("onboarding", {})
-    pipe = rec.setdefault("pipeline", {})
+    lock = FileLock(str(_status_lock_path(cid)), timeout=_LOCK_TIMEOUT)
+    with lock:
+        rec = read_tenant_record(cid)
+        root = get_company_dir(cid)
+        on = rec.setdefault("onboarding", {})
+        pipe = rec.setdefault("pipeline", {})
 
-    on["sales_uploaded"] = _has_files(root / "uploads" / "sales")
-    on["payment_uploaded"] = _has_files(root / "uploads" / "payment")
-    on["master_uploaded"] = _has_files(root / "uploads" / "master")
-    on["aging_uploaded"] = _has_files(root / "uploads" / "aging")
-    pipe["uploaded"] = bool(
-        on["sales_uploaded"] or on["payment_uploaded"]
-        or on["master_uploaded"] or on["aging_uploaded"]
-    )
+        on["sales_uploaded"] = _has_files(root / "uploads" / "sales")
+        on["payment_uploaded"] = _has_files(root / "uploads" / "payment")
+        on["master_uploaded"] = _has_files(root / "uploads" / "master")
+        on["aging_uploaded"] = _has_files(root / "uploads" / "aging")
+        pipe["uploaded"] = bool(
+            on["sales_uploaded"] or on["payment_uploaded"]
+            or on["master_uploaded"] or on["aging_uploaded"]
+        )
 
-    mart_ok = _has_mart(cid)
-    pipe["mart_generated"] = mart_ok
-    on["mart_created"] = mart_ok
+        mart_ok = _has_mart(cid)
+        pipe["mart_generated"] = mart_ok
+        on["mart_created"] = mart_ok
 
-    if mart_ok:
-        rec["tenant_status"] = "ACTIVE"
-        pipe["dashboard_active"] = True
-        on["dashboard_on"] = True
-        pipe["validated"] = True
-        pipe["mapped"] = True
-    elif pipe["uploaded"]:
-        pipe["dashboard_active"] = False
-        on["dashboard_on"] = False
-        # ETL đã dừng mà chưa có mart => quay về UPLOADED, tránh treo PROCESSING vô hạn.
-        if not bool(pipe.get("etl_running")):
-            rec["tenant_status"] = "UPLOADED"
-        elif str(rec.get("tenant_status") or "") not in ("PROCESSING", "VALIDATED", "MART_READY"):
-            rec["tenant_status"] = "UPLOADED"
-    else:
-        rec["tenant_status"] = "EMPTY"
-        pipe["dashboard_active"] = False
-        on["dashboard_on"] = False
+        if mart_ok:
+            rec["tenant_status"] = "ACTIVE"
+            pipe["dashboard_active"] = True
+            on["dashboard_on"] = True
+            pipe["validated"] = True
+            pipe["mapped"] = True
+        elif pipe["uploaded"]:
+            pipe["dashboard_active"] = False
+            on["dashboard_on"] = False
+            # ETL đã dừng mà chưa có mart => quay về UPLOADED, tránh treo PROCESSING vô hạn.
+            if not bool(pipe.get("etl_running")):
+                rec["tenant_status"] = "UPLOADED"
+            elif str(rec.get("tenant_status") or "") not in ("PROCESSING", "VALIDATED", "MART_READY"):
+                rec["tenant_status"] = "UPLOADED"
+        else:
+            rec["tenant_status"] = "EMPTY"
+            pipe["dashboard_active"] = False
+            on["dashboard_on"] = False
 
-    write_tenant_record(cid, rec)
+        write_tenant_record(cid, rec)  # re-entrant lock — không deadlock
     return rec
 
 
 def bump_after_upload(company_id: str) -> dict[str, Any]:
-    rec = sync_tenant_record_from_disk(company_id)
-    if rec.get("tenant_status") == "EMPTY" and rec.get("pipeline", {}).get("uploaded"):
-        rec["tenant_status"] = "UPLOADED"
-        write_tenant_record(company_id, rec)
+    """Transition EMPTY → UPLOADED sau khi upload file.
+
+    Bọc FileLock quanh toàn bộ sync + conditional write để tránh TOCTOU:
+    không có thread nào có thể chen vào giữa lần đọc status và lần ghi UPLOADED.
+    """
+    cid = str(company_id).strip()
+    lock = FileLock(str(_status_lock_path(cid)), timeout=_LOCK_TIMEOUT)
+    with lock:
+        rec = sync_tenant_record_from_disk(cid)   # re-entrant — ok
+        if rec.get("tenant_status") == "EMPTY" and rec.get("pipeline", {}).get("uploaded"):
+            rec["tenant_status"] = "UPLOADED"
+            write_tenant_record(cid, rec)          # re-entrant — ok
     return rec
 
 

@@ -1,3 +1,6 @@
+# DEPRECATED — config bị đóng băng lúc import, không nhận được thay đổi .env khi runtime.
+# Dùng app/email_service.py (đọc config mỗi lần gọi) cho code mới.
+# File này chỉ còn để tương thích ngược cho Streamlit pages (app/pages/).
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart

@@ -12,6 +12,12 @@ import traceback
 import json
 from pathlib import Path
 
+from services.etl_jobs_service import (
+    find_active_job_by_key as _find_active_job_by_key,
+    load_jobs as _load_jobs,
+    upsert_job as _upsert_job,
+)
+
 import pandas as pd
 from flask import Blueprint, jsonify, request
 from werkzeug.utils import secure_filename
@@ -25,7 +31,9 @@ from tenant_workspace import (
     read_tenant_record,
     sync_tenant_record_from_disk,
     write_tenant_record,
+    _status_lock_path,
 )
+from filelock import FileLock
 
 data_bp = Blueprint("data", __name__, url_prefix="/api/data")
 
@@ -33,6 +41,10 @@ ALLOWED_EXT = {".csv", ".xlsx", ".xls"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 CATEGORY_FOLDER = frozenset({"sales", "payment", "master", "aging"})
 JOB_STATUSES = frozenset({"queued", "running", "success", "failed"})
+
+# Magic bytes cho từng định dạng (không cần thư viện ngoài)
+_MAGIC_XLSX = b"PK\x03\x04"        # xlsx/xlsm là ZIP (OOXML)
+_MAGIC_XLS  = b"\xd0\xcf\x11\xe0"  # xls là OLE2 Compound Document
 
 SYNC_LANDING_NAMES = {
     "sales": ["Ban_hang.xlsx"],
@@ -72,6 +84,41 @@ def _safe_category(value: str):
 
 def _ext_ok(name: str) -> bool:
     return Path(name).suffix.lower() in ALLOWED_EXT
+
+
+def _mime_ok(filename: str, file_bytes: bytes) -> tuple[bool, str]:
+    """Kiểm tra nội dung file khớp với extension — dùng magic bytes (pure Python).
+
+    Trả về (True, "") nếu hợp lệ, hoặc (False, reason) nếu không hợp lệ.
+    Chỉ kiểm tra 8 bytes đầu — đủ nhanh và không load toàn bộ file vào memory.
+    """
+    ext    = Path(filename).suffix.lower()
+    header = file_bytes[:8]
+
+    if ext == ".xlsx":
+        if not header.startswith(_MAGIC_XLSX):
+            return False, (
+                f"'{filename}': extension .xlsx nhưng nội dung không phải ZIP/OOXML "
+                f"(magic={header[:4].hex()}). File có thể bị đổi tên hoặc bị hỏng."
+            )
+    elif ext == ".xls":
+        # OLE2: 4 bytes đầu = D0 CF 11 E0
+        if not header.startswith(_MAGIC_XLS):
+            # Một số .xls mới thực ra là xlsx đổi tên — kiểm tra thêm ZIP magic
+            if not header.startswith(_MAGIC_XLSX):
+                return False, (
+                    f"'{filename}': extension .xls nhưng nội dung không phải OLE2 hoặc ZIP. "
+                    f"Hãy lưu lại file từ Excel và upload lại."
+                )
+    elif ext == ".csv":
+        # CSV thuần text: không được có null byte trong 4 KB đầu
+        if b"\x00" in file_bytes[:4096]:
+            return False, (
+                f"'{filename}': file .csv chứa null bytes — "
+                "có thể là file binary được đổi tên thành .csv."
+            )
+
+    return True, ""
 
 
 def _apply_mart_from_csv(csv_path: Path, company_id) -> tuple[bool, str]:
@@ -272,58 +319,25 @@ def _sync_uploads_to_landing(company_id) -> dict:
 
 
 def _mark_etl_running(company_id: str, running: bool) -> None:
-    """Update tenant pipeline running flag for status page."""
+    """Update tenant pipeline running flag — dùng FileLock để tránh race với dashboard refresh."""
     try:
-        rec = read_tenant_record(company_id)
-        pipe = rec.setdefault("pipeline", {})
-        pipe["etl_running"] = bool(running)
-        if running:
-            rec["tenant_status"] = "PROCESSING"
-            pipe["uploaded"] = True
-            pipe["validated"] = True
-            pipe["mapped"] = True
-        write_tenant_record(company_id, rec)
+        lock = FileLock(str(_status_lock_path(company_id)), timeout=10)
+        with lock:
+            rec = read_tenant_record(company_id)
+            pipe = rec.setdefault("pipeline", {})
+            pipe["etl_running"] = bool(running)
+            if running:
+                rec["tenant_status"] = "PROCESSING"
+                pipe["uploaded"] = True
+                pipe["validated"] = True
+                pipe["mapped"] = True
+            write_tenant_record(company_id, rec)  # re-entrant lock — ok
     except Exception as ex:
         print(f"[upload/tenant/etl_running] {ex}")
 
 
-def _jobs_file_path() -> Path:
-    configured = str(os.getenv("ETL_JOBS_FILE", "")).strip()
-    if configured:
-        p = Path(configured)
-        return p if p.is_absolute() else (get_project_root() / p)
-    return get_project_root() / "app" / "data" / "runtime" / "etl_jobs.json"
-
-
-def _load_jobs() -> list[dict]:
-    fp = _jobs_file_path()
-    if not fp.exists():
-        return []
-    try:
-        return json.loads(fp.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-
-
-def _save_jobs(rows: list[dict]) -> None:
-    fp = _jobs_file_path()
-    fp.parent.mkdir(parents=True, exist_ok=True)
-    fp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def _upsert_job(job: dict) -> None:
-    rows = _load_jobs()
-    filtered = [r for r in rows if str(r.get("job_id")) != str(job.get("job_id"))]
-    filtered.append(job)
-    _save_jobs(filtered[-300:])
-
-
-def _find_active_job_by_key(idempotency_key: str) -> dict | None:
-    rows = _load_jobs()
-    for r in reversed(rows):
-        if str(r.get("idempotency_key")) == idempotency_key and str(r.get("status")) in ("queued", "running"):
-            return r
-    return None
+# Job store functions được import từ services.etl_jobs_service
+# (_find_active_job_by_key, _load_jobs, _upsert_job)
 
 
 @data_bp.route("/upload", methods=["POST"])
@@ -364,6 +378,10 @@ def upload_files():
             return jsonify(
                 {"ok": False, "message": f"Tệp vượt {MAX_UPLOAD_BYTES // 1024 // 1024} MB: {name}"}
             ), 400
+
+        mime_valid, mime_reason = _mime_ok(name, data)
+        if not mime_valid:
+            return jsonify({"ok": False, "message": mime_reason}), 400
 
         final_name = f"{ts}_{i}_{name}"
         abs_path = dest_dir / final_name
@@ -745,7 +763,7 @@ def list_ingestion_jobs():
         return err
     company_id = str(user.get("company_id") or "").strip()
     role = str(user.get("role") or "")
-    rows = _load_jobs()
-    if role != "SuperAdmin":
-        rows = [r for r in rows if str(r.get("company_id")) == company_id]
-    return jsonify({"ok": True, "data": list(reversed(rows[-100:]))})
+    # SuperAdmin thấy tất cả jobs; các role khác chỉ thấy của tenant mình
+    filter_cid = None if role == "SuperAdmin" else company_id
+    rows = _load_jobs(company_id=filter_cid, limit=100)
+    return jsonify({"ok": True, "data": rows})

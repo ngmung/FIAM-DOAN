@@ -1,6 +1,79 @@
-# Không đóng gói env chỉ dùng khi chạy API trên máy — tránh trùng DB với Docker.
-app/.env
+# ============================================================================
+# .dockerignore — FIAM Enterprise Backend
+# Controls what the Docker build context sends to the daemon.
+# Smaller context = faster builds and no accidental secret leakage.
+# ============================================================================
+
+# ── Version control ───────────────────────────────────────────────────────────
 .git
+.gitignore
+.gitattributes
+
+# ── Python cache & compiled bytecode ─────────────────────────────────────────
 **/__pycache__
 **/*.pyc
+**/*.pyo
+**/*.pyd
 .pytest_cache
+.mypy_cache
+.ruff_cache
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv
+venv
+env
+.env.local
+
+# ── Secrets — NEVER bake credentials into the image ──────────────────────────
+.env
+app/.env
+*.env
+!.env.example
+
+# ── Data & model artefacts (mounted as Docker volumes at runtime) ─────────────
+data/
+models/
+reports/
+
+# ── Frontend (built separately in its own container) ─────────────────────────
+fiam-frontend/
+
+# ── Legacy / backup code (not needed in production image) ────────────────────
+app_backup_before_refactor/
+
+# ── Notebooks & benchmarks ───────────────────────────────────────────────────
+notebooks/
+*.ipynb
+
+# ── Test suite (not run inside the API container) ────────────────────────────
+tests/
+pytest.ini
+.coveragerc
+
+# ── CI / deployment config (not needed at runtime) ───────────────────────────
+.github/
+deploy/
+docker-compose*.yml
+Dockerfile
+fiam-frontend/Dockerfile
+
+# ── Linting & editor config ───────────────────────────────────────────────────
+ruff.toml
+.ruff.toml
+.flake8
+.editorconfig
+.vscode/
+.idea/
+
+# ── Documentation ─────────────────────────────────────────────────────────────
+*.md
+CHANGELOG*
+RUNBOOK*
+
+# ── SQL init scripts (only needed by the db container, not the API) ───────────
+sql/
+
+# ── OS artefacts ──────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini

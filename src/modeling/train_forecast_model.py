@@ -1,179 +1,356 @@
-"""
-Forecast Model — dự báo doanh thu tháng tới
-Target: MAPE < 10%
-"""
-import sys, os, json, pickle
-sys.stdout.reconfigure(encoding="utf-8")
+"""Prophet-based monthly revenue forecasting pipeline — PRO 3.0.
 
-import pandas as pd
-import numpy as np
+Input  : Spark DataFrame  { month_date: date, revenue: double }
+Output : Fitted Prophet model + 6-month forecast, both logged to MLflow.
+"""
+from __future__ import annotations
+
+import logging
+import pickle
+from datetime import datetime
 from pathlib import Path
-from sklearn.ensemble import GradientBoostingRegressor
-from sklearn.linear_model import LinearRegression
-from sklearn.metrics import mean_absolute_percentage_error
+from typing import TYPE_CHECKING
+
 import mlflow
-import mlflow.sklearn
+import pandas as pd
+from prophet import Prophet
 
-GOLD_PATH = Path("data/gold/gold_features_invoices")
-MODEL_DIR = Path("models")
-MODEL_DIR.mkdir(exist_ok=True)
+from src.utils.vietnam_holidays import get_vietnam_holidays
 
-FEATURES = [
-    "total_invoiced_3m", "total_paid_3m",
-    "collection_ratio_3m", "late_ratio_3m",
-    "overdue_amt_3m", "invoice_count",
-    "avg_delay_3m", "late_ratio_6m",
-]
+if TYPE_CHECKING:
+    from pyspark.sql import DataFrame as SparkDataFrame
 
-def build_forecast_dataset(df):
-    """Tạo dataset dự báo: target = total_invoiced tháng T+1"""
-    agg = df.groupby("year_month").agg(
-        total_invoiced    =("total_invoiced",     "sum"),
-        total_paid        =("total_paid",          "sum"),
-        overdue_amt       =("overdue_amt_3m",      "mean"),
-        late_ratio        =("late_ratio_3m",       "mean"),
-        collection_ratio  =("collection_ratio_3m", "mean"),
-        invoice_count     =("invoice_count",       "sum"),
-        avg_delay         =("avg_delay_3m",        "mean"),
-    ).reset_index().sort_values("year_month")
+logger = logging.getLogger(__name__)
 
-    # Lag features
-    for lag in [1, 2, 3]:
-        agg[f"revenue_lag_{lag}"] = agg["total_invoiced"].shift(lag)
-        agg[f"paid_lag_{lag}"]    = agg["total_paid"].shift(lag)
+# ── Paths ────────────────────────────────────────────────────────────────────
+_PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
+_MODEL_DIR: Path = _PROJECT_ROOT / "models" / "forecast"
+_MLRUNS_DIR: Path = _PROJECT_ROOT / "mlruns"
 
-    # Rolling features
-    agg["revenue_roll3"] = agg["total_invoiced"].shift(1).rolling(3).mean()
-    agg["revenue_roll6"] = agg["total_invoiced"].shift(1).rolling(6).mean()
+# ── Constants ─────────────────────────────────────────────────────────────────
+_FORECAST_PERIODS: int = 6
+_HOLDOUT_PERIODS: int = 6
+_MONTHLY_FREQ: str = "MS"          # month-start anchor
+_MLFLOW_EXPERIMENT: str = "prophet_forecast"
+_PROPHET_PARAMS: dict = {
+    "seasonality_mode": "multiplicative",
+    "yearly_seasonality": True,
+    "weekly_seasonality": False,
+    "daily_seasonality": False,
+}
 
-    # Target: tháng tới
-    agg["target_next_revenue"] = agg["total_invoiced"].shift(-1)
 
-    # Seasonality
-    agg["month_num"] = pd.to_datetime(
-        agg["year_month"] + "-01"
-    ).dt.month
-    agg["is_q4"] = agg["month_num"].isin([10, 11, 12]).astype(int)
+# ── ETL ───────────────────────────────────────────────────────────────────────
 
-    agg = agg.dropna()
-    return agg
+def _spark_to_pandas(sdf: "SparkDataFrame") -> pd.DataFrame:
+    """Convert Spark DataFrame to pandas and normalise column types.
 
-FORECAST_FEATURES = [
-    "revenue_lag_1", "revenue_lag_2", "revenue_lag_3",
-    "paid_lag_1", "revenue_roll3", "revenue_roll6",
-    "late_ratio", "collection_ratio", "overdue_amt",
-    "invoice_count", "month_num", "is_q4",
-]
+    Args:
+        sdf: Spark DataFrame with ``month_date`` (date) and
+            ``revenue`` (double) columns.
 
-def walk_forward_mape(model, df, n_test=6):
-    """Walk-forward validation — chuẩn cho time series"""
-    months = sorted(df["year_month"].unique())
-    errors = []
+    Returns:
+        Pandas DataFrame with ``month_date`` as ``datetime64[ns]`` and
+        ``revenue`` as ``float64``.
 
-    for i in range(n_test):
-        test_month = months[-(n_test - i)]
-        train_months = months[:-(n_test - i)]
+    Raises:
+        ValueError: If required columns are missing.
+    """
+    required = {"month_date", "revenue"}
+    missing = required - set(sdf.columns)
+    if missing:
+        raise ValueError(f"Spark DataFrame is missing columns: {missing}")
 
-        train = df[df["year_month"].isin(train_months)]
-        test  = df[df["year_month"] == test_month]
+    df: pd.DataFrame = sdf.select("month_date", "revenue").toPandas()
+    df["month_date"] = pd.to_datetime(df["month_date"])
+    df["revenue"] = df["revenue"].astype("float64")
+    return df
 
-        if len(train) < 10 or len(test) == 0:
-            continue
 
-        X_tr = train[FORECAST_FEATURES].fillna(0)
-        y_tr = train["target_next_revenue"]
-        X_te = test[FORECAST_FEATURES].fillna(0)
-        y_te = test["target_next_revenue"]
+def _validate_no_duplicates(df: pd.DataFrame) -> None:
+    """Raise if any ``month_date`` appears more than once.
 
-        model.fit(X_tr, y_tr)
-        y_pred = model.predict(X_te)
-        mape = mean_absolute_percentage_error(y_te, y_pred)
-        errors.append(mape)
+    Args:
+        df: Pandas DataFrame containing a ``month_date`` column.
 
-    return np.mean(errors) if errors else 1.0
+    Raises:
+        ValueError: Lists the duplicate dates found.
+    """
+    dupes = df.loc[df.duplicated("month_date"), "month_date"].tolist()
+    if dupes:
+        raise ValueError(f"Duplicate month_date values detected: {dupes}")
 
-def main():
-    df = pd.read_parquet(GOLD_PATH)
-    forecast_df = build_forecast_dataset(df)
-    print(f"Forecast dataset: {len(forecast_df)} months")
-    print(f"Revenue range: {forecast_df['total_invoiced'].min():,.0f} → {forecast_df['total_invoiced'].max():,.0f}")
 
-    # Train/test split
-    months = sorted(forecast_df["year_month"].unique())
-    train_months = months[:-6]
-    test_months  = months[-6:]
+def _fill_missing_periods(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure the time series covers a contiguous monthly range.
 
-    train = forecast_df[forecast_df["year_month"].isin(train_months)]
-    test  = forecast_df[forecast_df["year_month"].isin(test_months)]
+    Missing months are inserted and their ``revenue`` values are filled via
+    linear interpolation.
 
-    X_train = train[FORECAST_FEATURES].fillna(0)
-    y_train = train["target_next_revenue"]
-    X_test  = test[FORECAST_FEATURES].fillna(0)
-    y_test  = test["target_next_revenue"]
+    Args:
+        df: DataFrame with ``month_date`` (datetime) and ``revenue`` columns,
+            no duplicates.
 
-    mlflow.set_experiment("forecast_model")
+    Returns:
+        DataFrame with a complete monthly index, same columns.
+    """
+    full_index = pd.date_range(
+        start=df["month_date"].min(),
+        end=df["month_date"].max(),
+        freq=_MONTHLY_FREQ,
+    )
+    df = (
+        df.set_index("month_date")
+        .reindex(full_index)
+        .rename_axis("month_date")
+        .reset_index()
+    )
+    n_missing = int(df["revenue"].isna().sum())
+    if n_missing:
+        logger.warning("Interpolating %d missing monthly revenue periods.", n_missing)
+        df["revenue"] = df["revenue"].interpolate(method="linear")
+    return df
 
-    models = {
-        "LinearRegression":    LinearRegression(),
-        "GradientBoosting":    GradientBoostingRegressor(
-            n_estimators=100, random_state=42),
+
+def prepare_prophet_dataframe(sdf: "SparkDataFrame") -> pd.DataFrame:
+    """Full ETL: Spark → validated, sorted, gap-filled Prophet DataFrame.
+
+    Steps:
+        1. Convert Spark DataFrame to pandas.
+        2. Validate no duplicate months.
+        3. Sort chronologically.
+        4. Fill any missing monthly periods.
+        5. Rename to ``ds`` / ``y`` as required by Prophet.
+
+    Args:
+        sdf: Spark DataFrame with ``month_date`` (date) and
+            ``revenue`` (double).
+
+    Returns:
+        DataFrame with columns ``ds`` (Timestamp, monthly) and
+        ``y`` (float64 revenue).
+
+    Raises:
+        ValueError: On missing columns or duplicate months.
+    """
+    df = _spark_to_pandas(sdf)
+    _validate_no_duplicates(df)
+    df = df.sort_values("month_date").reset_index(drop=True)
+    df = _fill_missing_periods(df)
+    df = df.rename(columns={"month_date": "ds", "revenue": "y"})
+    logger.info(
+        "Prophet input ready: %d rows  [%s → %s]",
+        len(df),
+        df["ds"].min().date(),
+        df["ds"].max().date(),
+    )
+    return df[["ds", "y"]]
+
+
+# ── Modelling ─────────────────────────────────────────────────────────────────
+
+def build_prophet_model(holidays: pd.DataFrame) -> Prophet:
+    """Instantiate a Prophet model with project-standard hyper-parameters.
+
+    Args:
+        holidays: Prophet-compatible holiday DataFrame produced by
+            :func:`src.utils.vietnam_holidays.get_vietnam_holidays`.
+
+    Returns:
+        Configured, unfitted :class:`Prophet` instance.
+    """
+    return Prophet(
+        holidays=holidays,
+        **_PROPHET_PARAMS,
+    )
+
+
+def compute_holdout_mape(
+    df: pd.DataFrame,
+    holidays: pd.DataFrame,
+    n_test: int = _HOLDOUT_PERIODS,
+) -> float:
+    """Estimate MAPE using a chronological holdout split.
+
+    Trains a fresh Prophet model on all but the last ``n_test`` rows,
+    forecasts the held-out period, and returns MAPE.
+
+    Args:
+        df: Full ``ds`` / ``y`` DataFrame (Prophet-ready).
+        holidays: Holiday calendar passed to the holdout model.
+        n_test: Number of tail months held out for evaluation.
+
+    Returns:
+        MAPE as a float in ``[0, 1]``. Returns ``1.0`` if the dataset is
+        too small to split or all held-out actuals are zero.
+    """
+    if len(df) <= n_test:
+        logger.warning(
+            "Dataset has only %d rows; cannot create a %d-period holdout. MAPE=1.0",
+            len(df),
+            n_test,
+        )
+        return 1.0
+
+    train_df = df.iloc[:-n_test].copy()
+    test_df = df.iloc[-n_test:].copy()
+
+    holdout_model = build_prophet_model(holidays)
+    holdout_model.fit(train_df)
+
+    forecast = holdout_model.predict(test_df[["ds"]])
+    y_true = test_df["y"].to_numpy()
+    y_pred = forecast["yhat"].to_numpy()
+
+    nonzero_mask = y_true != 0
+    if not nonzero_mask.any():
+        logger.warning("All held-out actuals are zero; returning MAPE=1.0")
+        return 1.0
+
+    mape = float(
+        abs((y_true[nonzero_mask] - y_pred[nonzero_mask]) / y_true[nonzero_mask]).mean()
+    )
+    logger.info("Holdout MAPE over %d periods: %.4f", n_test, mape)
+    return mape
+
+
+def forecast_future(
+    model: Prophet,
+    periods: int = _FORECAST_PERIODS,
+) -> pd.DataFrame:
+    """Generate a forward-looking monthly forecast from a fitted model.
+
+    Args:
+        model: Fitted :class:`Prophet` instance.
+        periods: Number of future months to project.
+
+    Returns:
+        DataFrame with columns ``ds``, ``yhat``, ``yhat_lower``,
+        ``yhat_upper`` for the ``periods`` future months only.
+    """
+    future = model.make_future_dataframe(periods=periods, freq=_MONTHLY_FREQ)
+    forecast = model.predict(future)
+    return forecast.tail(periods)[["ds", "yhat", "yhat_lower", "yhat_upper"]].copy()
+
+
+# ── Persistence ───────────────────────────────────────────────────────────────
+
+def save_model(model: Prophet) -> Path:
+    """Persist the fitted Prophet model to ``models/forecast/`` with a timestamp.
+
+    Args:
+        model: Fitted :class:`Prophet` instance.
+
+    Returns:
+        Absolute :class:`Path` to the saved ``.pkl`` file.
+    """
+    _MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    model_path = _MODEL_DIR / f"prophet_{ts}.pkl"
+    with model_path.open("wb") as fh:
+        pickle.dump(model, fh)
+    logger.info("Model persisted: %s", model_path)
+    return model_path
+
+
+# ── MLflow ────────────────────────────────────────────────────────────────────
+
+def _log_to_mlflow(
+    *,
+    mape: float,
+    training_rows: int,
+    model_path: Path,
+    forecast_df: pd.DataFrame,
+) -> str:
+    """Log parameters, metrics, and artifacts to MLflow.
+
+    Args:
+        mape: Holdout MAPE value.
+        training_rows: Number of rows the model was trained on.
+        model_path: Path to the serialised ``.pkl`` model file.
+        forecast_df: Forward forecast DataFrame to save as CSV artifact.
+
+    Returns:
+        MLflow run ID string.
+    """
+    _MLRUNS_DIR.mkdir(parents=True, exist_ok=True)
+    mlflow.set_tracking_uri(_MLRUNS_DIR.as_uri())
+    mlflow.set_experiment(_MLFLOW_EXPERIMENT)
+
+    with mlflow.start_run() as run:
+        mlflow.log_params(
+            {
+                **_PROPHET_PARAMS,
+                "forecast_periods": _FORECAST_PERIODS,
+                "holdout_periods": _HOLDOUT_PERIODS,
+            }
+        )
+        mlflow.log_metrics(
+            {
+                "mape": mape,
+                "training_rows": float(training_rows),
+            }
+        )
+        mlflow.log_artifact(str(model_path), artifact_path="model")
+
+        forecast_csv = _MODEL_DIR / f"forecast_{run.info.run_id[:8]}.csv"
+        forecast_df.to_csv(forecast_csv, index=False)
+        mlflow.log_artifact(str(forecast_csv), artifact_path="forecast")
+
+        run_id: str = run.info.run_id
+
+    logger.info("MLflow run completed: run_id=%s  mape=%.4f", run_id, mape)
+    return run_id
+
+
+# ── Public entry point ────────────────────────────────────────────────────────
+
+def train_prophet_model(sdf: "SparkDataFrame") -> dict:
+    """End-to-end Prophet forecasting pipeline.
+
+    Orchestrates ETL, model training, MAPE evaluation, forecast generation,
+    model persistence, and MLflow tracking in a single call.
+
+    Args:
+        sdf: Spark DataFrame with schema
+            ``{ month_date: date, revenue: double }``.
+
+    Returns:
+        Dictionary with keys:
+
+        - ``mape`` (float): holdout MAPE.
+        - ``model_path`` (:class:`pathlib.Path`): saved model location.
+        - ``forecast`` (:class:`pd.DataFrame`): 6-month forward forecast.
+        - ``run_id`` (str): MLflow run identifier.
+
+    Raises:
+        ValueError: Propagated from :func:`prepare_prophet_dataframe` on
+            invalid input schema or duplicate months.
+    """
+    df = prepare_prophet_dataframe(sdf)
+    training_rows = len(df)
+
+    holidays = get_vietnam_holidays()
+
+    mape = compute_holdout_mape(df, holidays)
+
+    model = build_prophet_model(holidays)
+    model.fit(df)
+    logger.info("Prophet model fitted on %d rows.", training_rows)
+
+    forecast_df = forecast_future(model)
+    model_path = save_model(model)
+
+    run_id = _log_to_mlflow(
+        mape=mape,
+        training_rows=training_rows,
+        model_path=model_path,
+        forecast_df=forecast_df,
+    )
+
+    return {
+        "mape": mape,
+        "model_path": model_path,
+        "forecast": forecast_df,
+        "run_id": run_id,
     }
-
-    best_mape  = 999
-    best_model = None
-    best_name  = ""
-
-    print("\n=== MODEL COMPARISON ===")
-    for name, model in models.items():
-        with mlflow.start_run(run_name=f"FC_{name}"):
-            wf_mape = walk_forward_mape(model, forecast_df)
-
-            model.fit(X_train, y_train)
-            y_pred     = model.predict(X_test)
-            test_mape  = mean_absolute_percentage_error(y_test, y_pred)
-
-            mlflow.log_param("model", name)
-            mlflow.log_metric("walkforward_mape", wf_mape)
-            mlflow.log_metric("test_mape", test_mape)
-            mlflow.sklearn.log_model(model, name)
-
-            target = "✅" if test_mape < 0.10 else "⚠️"
-            print(f"{name:25s} | WF MAPE: {wf_mape:.1%} | "
-                  f"Test MAPE: {test_mape:.1%} {target}")
-
-            if test_mape < best_mape:
-                best_mape  = test_mape
-                best_name  = name
-                best_model = model
-                best_wf    = wf_mape
-
-    print(f"\n✅ Best: {best_name} | MAPE: {best_mape:.1%}")
-
-    # Dự báo tháng tới
-    last_row   = forecast_df.iloc[-1:][FORECAST_FEATURES].fillna(0)
-    next_rev   = best_model.predict(last_row)[0]
-    print(f"\n📈 Dự báo doanh thu tháng tới: {next_rev:,.0f} VND")
-
-    # Lưu
-    model_path = MODEL_DIR / "forecast_model.pkl"
-    with open(model_path, "wb") as f:
-        pickle.dump(best_model, f)
-
-    meta = {
-        "model_name":       best_name,
-        "test_mape":        round(best_mape, 4),
-        "walkforward_mape": round(best_wf, 4),
-        "features":         FORECAST_FEATURES,
-        "target":           "target_next_revenue",
-        "next_month_forecast": float(next_rev),
-        "train_months":     len(train_months),
-        "test_months":      len(test_months),
-    }
-    with open(MODEL_DIR / "forecast_meta.json", "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
-
-    print(f"✅ Saved: {model_path}")
-    print(f"✅ Meta:  models/forecast_meta.json")
-
-if __name__ == "__main__":
-    main()

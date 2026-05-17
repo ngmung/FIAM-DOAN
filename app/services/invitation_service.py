@@ -173,9 +173,12 @@ def create_invitation_flow(
                 (inv_id,),
             )
             conn.commit()
-            from email_service import smtp_config_status
-            cfg = smtp_config_status()
-            hint = "; ".join(cfg["issues"]) if cfg["issues"] else "xem docker logs fiam_api | grep SMTP"
+            try:
+                from email_service import smtp_config_status
+                cfg = smtp_config_status()
+                hint = "; ".join(cfg["issues"]) if cfg["issues"] else "xem docker logs fiam_api | grep SMTP"
+            except Exception as _diag_exc:
+                hint = f"(diagnostic không khả dụng: {type(_diag_exc).__name__})"
             return (
                 False,
                 f"Lời mời đã lưu (id={inv_id}) nhưng không gửi được email. "

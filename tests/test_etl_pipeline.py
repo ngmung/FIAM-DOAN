@@ -2,7 +2,13 @@
 import sys
 sys.stdout.reconfigure(encoding="utf-8")
 import pandas as pd
+import pytest
 from pathlib import Path
+
+pytestmark = pytest.mark.skipif(
+    not Path("data/bronze/invoices").exists(),
+    reason="ETL data not available — run pipeline first",
+)
 
 
 def test_bronze_exists():

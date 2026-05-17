@@ -13,6 +13,7 @@ Design decisions:
 - Lock file per tenant prevents concurrent enrichment runs.
 - mart_v1 (dashboard_v1) is never touched — this only produces mart_v2.
 """
+import json
 import os
 import sys
 import subprocess
@@ -130,16 +131,44 @@ ENRICHMENT_STEPS: list[dict] = [
 
 # ─── Lock helpers ─────────────────────────────────────────────────────────────
 
+# Tổng timeout tất cả steps: 12 spark × 300s + 2 pandas × 120s = 3840s (~64 min).
+# Đặt MAX_LOCK_AGE_SECONDS = 5400 (90 min) để có biên an toàn.
+# Nếu lock cũ hơn ngưỡng này → process chủ đã chết (SIGKILL/OOM) → tự giải phóng.
+MAX_LOCK_AGE_SECONDS = 5400
+
+
 def _lock_path(company_id: str) -> Path:
     return get_company_dir(company_id) / "enrichment.lock"
 
 
-def _acquire_lock(company_id: str) -> bool:
-    """Atomically create lock file. Returns True if acquired, False if busy."""
-    p = _lock_path(company_id)
+def _read_lock_meta(company_id: str) -> dict:
+    """Đọc metadata từ lock file (PID, started_at). Trả {} nếu không đọc được."""
+    try:
+        raw = _lock_path(company_id).read_text(encoding="utf-8")
+        return json.loads(raw)
+    except Exception:
+        return {}
+
+
+def _try_create_lock(p: Path) -> bool:
+    """Tạo lock file theo kiểu atomic (O_EXCL).
+    Sau khi tạo thành công, ghi metadata PID + started_at vào nội dung.
+    Trả True nếu acquire được, False nếu file đã tồn tại.
+    """
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.open("x").close()  # open with O_EXCL — raises FileExistsError if present
+        p.open("x").close()   # O_EXCL: raises FileExistsError nếu đã có
+        # Ghi metadata — best-effort, không ảnh hưởng mutual exclusion
+        try:
+            p.write_text(
+                json.dumps({
+                    "pid":        os.getpid(),
+                    "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
         return True
     except FileExistsError:
         return False
@@ -147,11 +176,58 @@ def _acquire_lock(company_id: str) -> bool:
         return False
 
 
+def _acquire_lock(company_id: str) -> bool:
+    """Acquire enrichment lock cho tenant. Trả True nếu thành công, False nếu bận.
+
+    Nếu lock file tồn tại nhưng cũ hơn MAX_LOCK_AGE_SECONDS (process chủ đã chết
+    do SIGKILL/OOM/Docker restart), tự động giải phóng và thử acquire lại 1 lần.
+    """
+    p = _lock_path(company_id)
+    if _try_create_lock(p):
+        return True
+
+    # Lock đã tồn tại — kiểm tra có phải stale không
+    try:
+        age_s = time.time() - p.stat().st_mtime
+        if age_s > MAX_LOCK_AGE_SECONDS:
+            meta = _read_lock_meta(company_id)
+            print(
+                f"[enrichment] Stale lock detected for {company_id} "
+                f"(age={age_s:.0f}s, pid={meta.get('pid')}, "
+                f"started_at={meta.get('started_at')}). Auto-releasing.",
+                flush=True,
+            )
+            p.unlink(missing_ok=True)
+            return _try_create_lock(p)   # một lần retry — nếu thua thì thật sự bận
+    except Exception:
+        pass
+    return False
+
+
 def _release_lock(company_id: str) -> None:
     try:
         _lock_path(company_id).unlink(missing_ok=True)
     except Exception:
         pass
+
+
+def _get_lock_status(company_id: str) -> dict:
+    """Trả thông tin lock hiện tại cho endpoint /lock-status."""
+    p = _lock_path(company_id)
+    if not p.exists():
+        return {"locked": False}
+    try:
+        age_s = round(time.time() - p.stat().st_mtime, 1)
+        meta  = _read_lock_meta(company_id)
+        return {
+            "locked":     True,
+            "age_s":      age_s,
+            "is_stale":   age_s > MAX_LOCK_AGE_SECONDS,
+            "pid":        meta.get("pid"),
+            "started_at": meta.get("started_at"),
+        }
+    except Exception:
+        return {"locked": True, "age_s": None, "is_stale": False}
 
 
 # ─── Step runner ──────────────────────────────────────────────────────────────
@@ -220,7 +296,75 @@ def _run_one_step(step: dict, company_id: str, root: Path, env: dict) -> dict:
     return result
 
 
-# ─── Endpoint ─────────────────────────────────────────────────────────────────
+# ─── Admin / diagnostic endpoints ────────────────────────────────────────────
+
+@enrichment_bp.route("/lock-status", methods=["GET"])
+def lock_status():
+    """GET /api/data/lock-status
+
+    Trả trạng thái enrichment lock cho tenant hiện tại.
+    Hữu ích khi dashboard hiện 409 mà không rõ pipeline còn chạy không.
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+
+    company_id = str(user.get("company_id") or "").strip()
+    role = str(user.get("role") or "").strip()
+    if role == "SuperAdmin":
+        q_cid = (request.args.get("company_id") or "").strip()
+        if q_cid:
+            company_id = q_cid
+    if not company_id:
+        return jsonify({"ok": False, "message": "Không xác định công ty"}), 403
+
+    status = _get_lock_status(company_id)
+    return jsonify({"ok": True, "company_id": company_id, "lock": status}), 200
+
+
+@enrichment_bp.route("/force-release-lock", methods=["POST"])
+def force_release_lock():
+    """POST /api/data/force-release-lock
+
+    Giải phóng enrichment lock bị kẹt (orphaned sau SIGKILL / Docker restart).
+    Chỉ CompanyAdmin và SuperAdmin mới được dùng.
+
+    Không cần body. Trả {ok, was_locked, lock_meta} để audit.
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+
+    role = str(user.get("role") or "").strip()
+    if role not in ("CompanyAdmin", "SuperAdmin"):
+        return jsonify({
+            "ok": False,
+            "message": "Chỉ quản trị công ty mới được giải phóng lock.",
+        }), 403
+
+    company_id = str(user.get("company_id") or "").strip()
+    if role == "SuperAdmin":
+        q_cid = (request.args.get("company_id") or "").strip()
+        if q_cid:
+            company_id = q_cid
+    if not company_id:
+        return jsonify({"ok": False, "message": "Không xác định công ty"}), 403
+
+    p = _lock_path(company_id)
+    was_locked = p.exists()
+    lock_meta  = _read_lock_meta(company_id) if was_locked else {}
+    _release_lock(company_id)
+
+    return jsonify({
+        "ok":        True,
+        "company_id": company_id,
+        "was_locked": was_locked,
+        "lock_meta":  lock_meta,
+        "message":    "Lock đã được giải phóng." if was_locked else "Không có lock nào để giải phóng.",
+    }), 200
+
+
+# ─── Enrichment endpoint ──────────────────────────────────────────────────────
 
 @enrichment_bp.route("/run-enrichment", methods=["POST"])
 def run_enrichment():

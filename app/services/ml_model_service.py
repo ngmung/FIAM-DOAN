@@ -28,8 +28,20 @@ FEATURES = [
 
 _model_cache = None
 _meta_cache  = None
+_model_mtime: float | None = None
+
 _gold_cache  = None
+_gold_mtime: float | None = None
+
 _shap_cache  = None
+_shap_mtime: float | None = None
+
+
+def _path_mtime(p: Path) -> float | None:
+    try:
+        return p.stat().st_mtime if p.exists() else None
+    except OSError:
+        return None
 
 
 def _native_float(x, default: float = 0.0) -> float:
@@ -43,26 +55,50 @@ def _native_float(x, default: float = 0.0) -> float:
 
 
 def _load_model():
-    global _model_cache, _meta_cache
-    if _model_cache is None and MODEL_PATH.exists():
-        with open(MODEL_PATH, "rb") as f:
-            _model_cache = pickle.load(f)
-        with open(META_PATH, "r", encoding="utf-8") as f:
-            _meta_cache = json.load(f)
+    global _model_cache, _meta_cache, _model_mtime
+    current = _path_mtime(MODEL_PATH)
+    if current is None:
+        return _model_cache, _meta_cache
+    if _model_cache is None or _model_mtime != current:
+        try:
+            with open(MODEL_PATH, "rb") as f:
+                _model_cache = pickle.load(f)
+            with open(META_PATH, "r", encoding="utf-8") as f:
+                _meta_cache = json.load(f)
+            _model_mtime = current
+            print(f"[ml_model_service] Model reloaded (mtime changed)", flush=True)
+        except Exception as exc:
+            print(f"[ml_model_service] Model reload failed: {exc}", flush=True)
     return _model_cache, _meta_cache
 
 
 def _load_gold():
-    global _gold_cache
-    if _gold_cache is None and GOLD_PATH.exists():
-        _gold_cache = pd.read_parquet(GOLD_PATH)
+    global _gold_cache, _gold_mtime
+    current = _path_mtime(GOLD_PATH)
+    if current is None:
+        return _gold_cache
+    if _gold_cache is None or _gold_mtime != current:
+        try:
+            _gold_cache = pd.read_parquet(GOLD_PATH)
+            _gold_mtime = current
+            print(f"[ml_model_service] Gold cache reloaded (mtime changed)", flush=True)
+        except Exception as exc:
+            print(f"[ml_model_service] Gold reload failed: {exc}", flush=True)
     return _gold_cache
 
 
 def _load_shap():
-    global _shap_cache
-    if _shap_cache is None and SHAP_PATH.exists():
-        _shap_cache = pd.read_csv(SHAP_PATH)
+    global _shap_cache, _shap_mtime
+    current = _path_mtime(SHAP_PATH)
+    if current is None:
+        return _shap_cache
+    if _shap_cache is None or _shap_mtime != current:
+        try:
+            _shap_cache = pd.read_csv(SHAP_PATH)
+            _shap_mtime = current
+            print(f"[ml_model_service] SHAP cache reloaded (mtime changed)", flush=True)
+        except Exception as exc:
+            print(f"[ml_model_service] SHAP reload failed: {exc}", flush=True)
     return _shap_cache
 
 

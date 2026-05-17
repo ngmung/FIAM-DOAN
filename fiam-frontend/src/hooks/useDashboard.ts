@@ -223,6 +223,12 @@ export function useExportSummaryCsv() {
   })
 }
 
+export function useExportSummaryXlsx() {
+  return useMutation({
+    mutationFn: () => dashboardService.downloadExportSummaryXlsx(),
+  })
+}
+
 export function useRiskExplain(customerId?: string | null) {
   const { ready, sessionKey } = useDashboardSession()
   const id = (customerId ?? "").trim()
@@ -345,5 +351,29 @@ export function useSimulationScenario() {
       collection_boost_pct: number
       delay_improve_days: number
     }) => dashboardService.postSimulation(inputs),
+  })
+}
+
+export function useSHAPGlobal() {
+  const { ready, sessionKey } = useDashboardSession()
+  return useQuery({
+    queryKey: ["dashboard", "shap-global", sessionKey],
+    queryFn: () => dashboardService.getSHAPGlobal(),
+    enabled: ready,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+    retry: 1,
+  })
+}
+
+export function useSHAPBeeswarm() {
+  const { ready, sessionKey } = useDashboardSession()
+  return useQuery({
+    queryKey: ["dashboard", "shap-beeswarm", sessionKey],
+    queryFn: () => dashboardService.getSHAPBeeswarm(),
+    enabled: ready,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+    retry: 1,
   })
 }

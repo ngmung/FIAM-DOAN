@@ -9,6 +9,11 @@ import numpy as np
 import pytest
 from pathlib import Path
 
+pytestmark = pytest.mark.skipif(
+    not Path("data/gold/gold_features_invoices").exists(),
+    reason="Gold data not available — run pipeline first",
+)
+
 GOLD_PATH = "data/gold/gold_features_invoices"
 FEATURES  = [
     "late_ratio_1m", "late_ratio_3m", "late_ratio_6m", "late_ratio_12m",

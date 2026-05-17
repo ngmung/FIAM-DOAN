@@ -8,6 +8,7 @@ import {
   Sparkles,
   UserRound,
   ClipboardList,
+  BarChart2,
 } from "lucide-react"
 import apiClient from "@/lib/axios"
 import { matchesVnSearch } from "@/lib/searchNormalize"
@@ -17,6 +18,9 @@ import { AnalysisToolbar } from "@/components/analytics/AnalysisToolbar"
 import { periodToMonths, type AnalysisPeriodLabel } from "@/components/analytics/analysisPeriod"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { useSHAPGlobal, useSHAPBeeswarm } from "@/hooks/useDashboard"
+import SHAPGlobalBarChart from "@/components/dashboard/SHAPGlobalBarChart"
+import SHAPBeeswarmPlot from "@/components/dashboard/SHAPBeeswarmPlot"
 
 type Customer = {
   rank: number
@@ -70,6 +74,10 @@ export default function AnalyticsRiskPage() {
   const [levelFilter, setLevelFilter] = useState("ALL")
   const [period, setPeriod] = useState<AnalysisPeriodLabel>("6 tháng gần nhất")
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [shapTab, setShapTab] = useState<"global" | "beeswarm">("global")
+
+  const shapGlobal    = useSHAPGlobal()
+  const shapBeeswarm  = useSHAPBeeswarm()
 
   useEffect(() => {
     apiClient
@@ -375,6 +383,65 @@ export default function AnalyticsRiskPage() {
                 →
               </Button>
             </div>
+          </div>
+        </div>
+
+        {/* SHAP Feature Importance section */}
+        <div className="rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-gray-100 bg-gray-50/80 flex items-center gap-2">
+            <BarChart2 className="w-4 h-4 text-violet-600 shrink-0" />
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900">Phân tích SHAP — Yếu tố rủi ro</h3>
+              <p className="text-xs text-gray-500">
+                Tầm quan trọng đặc trưng toàn cục · Phân phối đóng góp theo khách hàng
+              </p>
+            </div>
+          </div>
+
+          <div className="flex border-b border-gray-100">
+            {(["global", "beeswarm"] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setShapTab(tab)}
+                className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors ${
+                  shapTab === tab
+                    ? "border-violet-600 text-violet-700 bg-violet-50/50"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                {tab === "global" ? "Tầm quan trọng đặc trưng" : "Phân phối SHAP"}
+              </button>
+            ))}
+          </div>
+
+          <div className="p-4">
+            {shapTab === "global" ? (
+              shapGlobal.isLoading ? (
+                <p className="text-xs text-gray-400 py-6 text-center">Đang tải…</p>
+              ) : shapGlobal.isError ? (
+                <p className="text-xs text-rose-500 py-4">Không tải được dữ liệu SHAP (cần chạy pipeline enrichment trước).</p>
+              ) : (
+                <div>
+                  <p className="text-[11px] text-gray-500 mb-3">
+                    Màu đỏ = đặc trưng tăng rủi ro · Màu xanh = đặc trưng giảm rủi ro · Chiều dài = độ ảnh hưởng TB
+                  </p>
+                  <SHAPGlobalBarChart data={shapGlobal.data ?? []} />
+                </div>
+              )
+            ) : (
+              shapBeeswarm.isLoading ? (
+                <p className="text-xs text-gray-400 py-6 text-center">Đang tải…</p>
+              ) : shapBeeswarm.isError ? (
+                <p className="text-xs text-rose-500 py-4">Không tải được dữ liệu beeswarm.</p>
+              ) : (
+                <div>
+                  <p className="text-[11px] text-gray-500 mb-3">
+                    Mỗi chấm = 1 khách hàng · SHAP &gt; 0 = tăng xác suất rủi ro · Màu = mức rủi ro dự báo
+                  </p>
+                  <SHAPBeeswarmPlot data={shapBeeswarm.data ?? []} />
+                </div>
+              )
+            )}
           </div>
         </div>
       </div>

@@ -1,102 +1,225 @@
-# FIAM Production Runbook
+# FIAM PRO 3.0 — Production Runbook
 
-## 1) Environment
+## 1. Prerequisites
 
-1. Copy `.env.example` to `.env`.
-2. Fill required keys:
-   - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`
-   - `JWT_SECRET`, `SESSION_SECRET`
-   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`
+- Docker ≥ 24 + Docker Compose ≥ 2.20
+- 4 GB RAM minimum (8 GB recommended — Spark uses ~2 GB)
+- Ports `80` (prod) / `5000`, `5173`, `3307` (dev) must be free
 
-Backend will fail fast if critical keys are missing.
+---
 
-## 2) Local startup (recommended)
+## 2. Environment Setup
 
-- API:
-  - `python app/main.py`
-- Frontend:
-  - `cd fiam-frontend`
-  - `npm install`
-  - `npm run dev`
+```bash
+cp .env.example .env
+```
 
-## 3) Docker startup
+**Required keys** — app refuses to start if any are missing:
 
-- `docker compose up --build`
+| Key | Description |
+|-----|-------------|
+| `DB_HOST` | `db` for Docker, `127.0.0.1` for local |
+| `DB_PORT` | `3306` |
+| `DB_USER` | MySQL user |
+| `DB_PASSWORD` | MySQL password |
+| `DB_NAME` | Database name |
+| `JWT_SECRET` | Min 32 chars random string |
+| `SESSION_SECRET` | Min 32 chars random string |
+| `SMTP_HOST` | e.g. `smtp.gmail.com` |
+| `SMTP_USER` | SMTP login |
+| `SMTP_PASSWORD` | SMTP password / app password |
 
-Expected startup order:
-- `db` -> `api` (healthcheck `/healthz`) -> `frontend`
+**Optional but recommended:**
 
-Production profile:
-- `docker compose -f docker-compose.prod.yml up --build -d`
-- API serves with Gunicorn.
-- `API_DEBUG` must remain `false`.
-- Nginx is the single public entrypoint on port `80`.
-- `GET /healthz` for liveness, `GET /readyz` for DB readiness.
+| Key | Default | Description |
+|-----|---------|-------------|
+| `GUNICORN_WORKERS` | `4` | Production worker count |
+| `FIAM_ENV` | `development` | Set to `production` for prod |
+| `COPILOT_MODE` | — | `openai`, `claude`, or `local` |
+| `OPENAI_API_KEY` | — | Required if `COPILOT_MODE=openai` |
+| `ANTHROPIC_API_KEY` | — | Required if `COPILOT_MODE=claude` |
+| `FRONTEND_URL` | `http://localhost:5173` | Used in invitation emails |
 
-HTTPS-ready profile:
-- Put TLS cert files into `deploy/certs/`:
-  - `deploy/certs/fullchain.pem`
-  - `deploy/certs/privkey.pem`
-- Run:
-  - `docker compose -f docker-compose.prod.ssl.yml up --build -d`
+---
 
-## 4) Legacy password migration
+## 3. Local Development
 
-Run once after deploying hashing migration:
+```bash
+# Backend
+python app/main.py
 
-- `python scripts/migrate_legacy_passwords.py`
+# Frontend (separate terminal)
+cd fiam-frontend
+npm install
+npm run dev
+```
 
-This converts remaining plaintext passwords to bcrypt hashes.
+Frontend dev proxy: `VITE_API_URL` defaults to `http://localhost:5000` — Vite proxies `/api/*` to Flask.
 
-## 4b) Preflight checks
+---
 
-Before production startup:
+## 4. Docker — Development
 
-- `python scripts/preflight_check.py`
+```bash
+docker compose up --build
+```
 
-Checks:
-- required env vars
-- DB connectivity
-- SMTP host/port reachability
+Startup order: `db` (healthy) → `api` (healthy) → `frontend`
 
-## 4c) Post-deploy smoke checks
+- API: `http://localhost:5000`
+- Frontend: `http://localhost:5173`
+- DB: `localhost:3307`
 
-Set in `.env`:
-- `SMOKE_BASE_URL`
-- `SMOKE_USERNAME`
-- `SMOKE_PASSWORD`
+---
 
-Run:
-- `python scripts/smoke_post_deploy.py`
+## 5. Docker — Production (HTTP)
 
-Or via make:
-- `make smoke-post-deploy`
-- `make smoke-post-deploy-strict`
+```bash
+docker compose -f docker-compose.prod.yml up --build -d
+```
 
-Strict mode adds:
-- authenticated `GET /api/me`
-- `GET /api/invitations` when smoke account role is `SuperAdmin` or `CompanyAdmin`
+What runs:
+- **db** — MySQL 8.0 with persisted volume
+- **api** — Gunicorn (4 workers by default, configurable via `GUNICORN_WORKERS`)
+- **frontend** — Multi-stage build: React → Nginx static serving (port 80 internal)
+- **nginx** — Reverse proxy on port `80`; routes `/api/*` to Flask, `/` to frontend
 
-## 5) ETL jobs monitoring
+> `VITE_API_URL=/api` is baked into the frontend build at image build time.  
+> To change it: rebuild the image with `--build-arg VITE_API_URL=<url>`.
 
-- Trigger ingestion via existing endpoint.
-- Check job status:
-  - `GET /api/data/jobs`
+Endpoints:
+- `GET /healthz` — liveness check
+- `GET /readyz` — DB readiness check
+- `API_DEBUG` must be `false`
 
-Job states:
-- `queued`
-- `running`
-- `success`
-- `failed`
+---
 
-Idempotency key format:
-- `company_id:upload_batch_id`
+## 6. Docker — Production (HTTPS)
 
-## 6) CI
+Place TLS certificates in `deploy/certs/`:
 
-Pipeline file:
-- `.github/workflows/ci.yml`
+```
+deploy/certs/fullchain.pem
+deploy/certs/privkey.pem
+```
 
-Runs:
-- dependency install
-- `pytest`
+```bash
+docker compose -f docker-compose.prod.ssl.yml up --build -d
+```
+
+Nginx listens on port `80` (redirect → HTTPS) and `443` (TLS 1.2/1.3).
+
+---
+
+## 7. Legacy Password Migration
+
+Run once after deploying password hashing:
+
+```bash
+python scripts/migrate_legacy_passwords.py
+```
+
+Converts remaining plaintext passwords to bcrypt. Idempotent.
+
+---
+
+## 8. Preflight & Smoke Checks
+
+```bash
+# Pre-start: env vars, DB connectivity, SMTP reachability
+python scripts/preflight_check.py
+
+# Post-deploy: authenticated API smoke test
+make smoke-post-deploy        # basic
+make smoke-post-deploy-strict # + /api/me, /api/invitations
+```
+
+Configure in `.env`:
+```
+SMOKE_BASE_URL=http://your-domain
+SMOKE_USERNAME=admin@example.com
+SMOKE_PASSWORD=...
+```
+
+---
+
+## 9. ML Pipeline
+
+Run the full ETL + training pipeline:
+
+```bash
+make pipeline            # Bronze → Silver → Gold → Train
+make pipeline COMPANY=C1 # single tenant
+```
+
+Or step by step:
+
+```bash
+python src/bronze/bronze_khach_hang.py --company-id C1
+python src/bronze/bronze_cong_no.py --company-id C1
+python src/gold/gold_features_from_invoices.py --company-id C1
+python src/modeling/train_model_v2.py
+```
+
+Output:
+- `data/gold/gold_features_invoices/` — feature parquet (per tenant)
+- `models/risk_model_best.pkl` — XGBoost model
+- `models/risk_model_meta.json` — AUC, feature importance
+- `data/gold/shap_per_customer.csv` — per-customer SHAP values
+
+Trigger enrichment via API:
+
+```bash
+POST /api/data/run-enrichment
+Authorization: Bearer <token>
+```
+
+---
+
+## 10. ETL Job Monitoring
+
+```bash
+GET /api/data/jobs
+```
+
+Job states: `queued` → `running` → `success` / `failed`
+
+Idempotency key format: `company_id:upload_batch_id`
+
+---
+
+## 11. CI Pipeline
+
+Pipeline: `.github/workflows/ci.yml` — 3 jobs run in parallel on every push:
+
+| Job | Tool | What it checks |
+|-----|------|----------------|
+| `lint-backend` | ruff | Python E/F/W rules in `app/`, `src/` |
+| `lint-frontend` | ESLint + tsc | TypeScript lint + type errors in `fiam-frontend/` |
+| `test` | pytest + pytest-cov | Unit tests, coverage ≥ 70 % on `app/services/` |
+
+Run locally:
+
+```bash
+# Backend lint
+ruff check app/ src/
+
+# Frontend lint
+cd fiam-frontend && npm run lint && npx tsc --noEmit
+
+# Tests with coverage
+pytest --cov --cov-report=term-missing
+```
+
+Tests that require pipeline data (ETL / model files) are automatically skipped in CI via `pytest.mark.skipif`.
+
+---
+
+## 12. Scaling
+
+| Lever | How |
+|-------|-----|
+| API workers | `GUNICORN_WORKERS=8` in `.env` |
+| DB connections | Adjust pool in `db_service.py` |
+| Model cache | Hot-reload on mtime change — no restart needed after `make train` |
+| Session cleanup | Runs at most once per hour on login — no cron needed |

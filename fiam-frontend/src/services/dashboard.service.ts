@@ -30,6 +30,9 @@ import type {
   CustomerDirectoryData,
   ReceivablesOverviewData,
   AIActionAuditItem,
+  SHAPGlobalBar,
+  SHAPBeeswarmPoint,
+  SHAPDependencePoint,
 } from "@/types/dashboard"
 
 /** Bắt ok=false hoặc thiếu data — tránh React Query coi là success với kpi = undefined. */
@@ -217,6 +220,23 @@ export const dashboardService = {
     URL.revokeObjectURL(url)
   },
 
+  /** Tải XLSX tóm tắt KPI + top rủi ro + nhiệm vụ (3 sheet) */
+  async downloadExportSummaryXlsx(view: "role" | "full" = "role"): Promise<void> {
+    const res = await apiClient.get("/dashboard/export/summary", {
+      params: { format: "xlsx", view },
+      responseType: "blob",
+    })
+    const blob = new Blob([res.data as BlobPart], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `fiam_command_summary_${view}_${new Date().toISOString().slice(0, 10)}.xlsx`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+
   async logAiAction(action: string, target?: string, detail?: Record<string, unknown>): Promise<void> {
     await apiClient.post<ApiResponse<{ id: string }>>("/dashboard/ai-actions/log", {
       action,
@@ -295,6 +315,30 @@ export const dashboardService = {
       { params: customerId?.trim() ? { customer_id: customerId.trim() } : undefined }
     )
     return unwrapApi(data, "risk-explain")
+  },
+
+  async getSHAPGlobal(): Promise<SHAPGlobalBar[]> {
+    const { data } = await apiClient.get<ApiResponse<SHAPGlobalBar[]>>(
+      "/dashboard/risk-explain",
+      { params: { type: "global" } }
+    )
+    return unwrapApi(data, "shap-global")
+  },
+
+  async getSHAPBeeswarm(): Promise<SHAPBeeswarmPoint[]> {
+    const { data } = await apiClient.get<ApiResponse<SHAPBeeswarmPoint[]>>(
+      "/dashboard/risk-explain",
+      { params: { type: "beeswarm" } }
+    )
+    return unwrapApi(data, "shap-beeswarm")
+  },
+
+  async getSHAPDependence(feature: string): Promise<SHAPDependencePoint[]> {
+    const { data } = await apiClient.get<ApiResponse<SHAPDependencePoint[]>>(
+      "/dashboard/risk-explain",
+      { params: { type: "dependence", feature } }
+    )
+    return unwrapApi(data, "shap-dependence")
   },
 
   async postSimulation(inputs: SimulationInputs): Promise<SimulationResponse> {

@@ -1,5 +1,6 @@
 import sys
 import json
+import time as _time_mod
 from pathlib import Path
 import re
 
@@ -45,7 +46,7 @@ from services.permission_matrix_service import (
 )
 from services.company_admin_service import get_company_profile, patch_company_profile
 from services.security_service import hash_password, is_password_hashed, verify_password
-from services.email_service import (
+from email_service import (
     send_company_approved_email,
     send_company_rejected_email,
 )
@@ -71,6 +72,39 @@ from services.system_admin_service import (
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
+
+# ── Brute-force protection constants ─────────────────────────────────────────
+_MAX_LOGIN_FAILS    = 5   # số lần sai tối đa trong cửa sổ thời gian
+_LOCKOUT_MINUTES    = 15  # cửa sổ đếm (phút)
+
+# ── Session cleanup (piggyback on login, at most once per hour) ──────────────
+_SESSION_CLEANUP_INTERVAL = 3600.0
+_last_session_cleanup: float = 0.0
+
+
+def _cleanup_expired_sessions() -> None:
+    """Delete login_sessions rows expired > 24 h ago — runs at most once per hour."""
+    global _last_session_cleanup
+    now = _time_mod.time()
+    if now - _last_session_cleanup < _SESSION_CLEANUP_INTERVAL:
+        return
+    _last_session_cleanup = now
+    conn = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "DELETE FROM login_sessions WHERE expires_at < NOW() - INTERVAL 1 DAY"
+        )
+        deleted = cur.rowcount
+        conn.commit()
+        if deleted:
+            print(f"[session_cleanup] Removed {deleted} stale session(s)", flush=True)
+    except Exception as exc:
+        print(f"[session_cleanup] Error: {exc}", flush=True)
+    finally:
+        if conn:
+            conn.close()
 from api.dashboard_api import dashboard_bp
 from api.upload_api import data_bp
 from api.enrichment_api import enrichment_bp
@@ -225,6 +259,36 @@ def _serialize_user(
     return out
 
 
+def _count_recent_login_fails(conn, username: str) -> int:
+    """Đếm số lần login sai của username trong _LOCKOUT_MINUTES phút gần nhất.
+    Dùng audit_log table — shared across tất cả Gunicorn workers.
+    Trả 0 nếu DB lỗi (fail-open: không chặn oan khi DB có vấn đề).
+    """
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT COUNT(*) FROM audit_log
+            WHERE username = %s
+              AND action   = 'login_fail'
+              AND created_at > NOW() - INTERVAL %s MINUTE
+            """,
+            (username[:50], _LOCKOUT_MINUTES),
+        )
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
+def _record_login_event(username: str, action: str, detail: str) -> None:
+    """Ghi login_fail / login_success vào audit_log (non-blocking, best-effort)."""
+    try:
+        append_audit_event(username, action, detail)
+    except Exception:
+        pass
+
+
 def _verify_token(token: str):
     """Verify token, trả về user dict nếu hợp lệ"""
     if not token:
@@ -290,6 +354,7 @@ def _user_status_is_active(status) -> bool:
 # ═══════════════════════════════════════════════════════════
 @app.route("/api/login", methods=["POST"])
 def login():
+    _cleanup_expired_sessions()  # M4: piggyback cleanup, at most once per hour
     # Hỗ trợ cả form-data (cũ) và JSON (cho React)
     if request.is_json:
         data = request.get_json() or {}
@@ -310,6 +375,22 @@ def login():
         conn = get_db_connection()
         cursor = conn.cursor(dictionary=True)
 
+        # ── Brute-force check (shared across workers qua audit_log) ──────────
+        fail_count = _count_recent_login_fails(conn, username)
+        if fail_count >= _MAX_LOGIN_FAILS:
+            _record_login_event(
+                username, "login_blocked",
+                f"Bị chặn sau {fail_count} lần sai trong {_LOCKOUT_MINUTES} phút",
+            )
+            return jsonify({
+                "ok": False,
+                "message": (
+                    f"Tài khoản tạm khóa {_LOCKOUT_MINUTES} phút "
+                    f"do đăng nhập sai quá {_MAX_LOGIN_FAILS} lần. "
+                    "Vui lòng thử lại sau."
+                ),
+            }), 429
+
         cursor.execute("""
             SELECT
                 u.id, u.username, u.password, u.full_name, u.email, u.phone,
@@ -322,6 +403,7 @@ def login():
         user = cursor.fetchone()
 
         if not user:
+            _record_login_event(username, "login_fail", "Tài khoản không tồn tại")
             return jsonify({
                 "ok": False,
                 "message": "Tài khoản không tồn tại."
@@ -334,6 +416,7 @@ def login():
             }), 403
 
         if not verify_password(password, user.get("password")):
+            _record_login_event(username, "login_fail", "Mật khẩu sai")
             return jsonify({
                 "ok": False,
                 "message": "Mật khẩu không đúng."
@@ -384,6 +467,7 @@ def login():
         ))
         conn.commit()
 
+        _record_login_event(username, "login_success", f"role={role}")
         return jsonify({
             "ok": True,
             "token": token,

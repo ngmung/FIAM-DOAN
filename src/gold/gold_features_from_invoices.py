@@ -56,6 +56,35 @@ def main():
     # Bỏ các dòng chưa đủ lịch sử (3 tháng đầu)
     features = features.filter(F.col("late_ratio_3m").isNotNull())
 
+    # H5: Điền 0.0 cho tất cả feature columns còn NULL (KH không có dữ liệu trong cửa sổ)
+    _FEATURE_COLS = [
+        "late_ratio_1m", "late_ratio_3m", "late_ratio_6m", "late_ratio_12m",
+        "avg_delay_3m", "avg_delay_6m",
+        "total_invoiced_3m", "total_paid_3m", "overdue_amt_3m",
+        "collection_ratio_3m", "trend_late_1m_vs_3m",
+    ]
+    _existing = [c for c in _FEATURE_COLS if c in features.columns]
+    features = features.fillna(0.0, subset=_existing)
+
+    # Phát hiện Inf (vẫn có thể tồn tại từ upstream division-by-zero)
+    for _c in _existing:
+        _inf_rows = features.filter(
+            F.isnan(F.col(_c).cast("double")) |
+            (F.col(_c).cast("double") == float("inf")) |
+            (F.col(_c).cast("double") == float("-inf"))
+        ).count()
+        if _inf_rows > 0:
+            print(f"[gold_features_invoices] WARN: '{_c}' có {_inf_rows} NaN/Inf — sẽ bị thay bằng 0.", flush=True)
+            features = features.withColumn(
+                _c,
+                F.when(
+                    F.isnan(F.col(_c).cast("double")) |
+                    (F.col(_c).cast("double") == float("inf")) |
+                    (F.col(_c).cast("double") == float("-inf")),
+                    F.lit(0.0)
+                ).otherwise(F.col(_c))
+            )
+
     features.write.parquet(OUT_PATH, mode="overwrite")
     print(f"Gold rows: {features.count():,}")
     print(f"Label distribution:")
