@@ -118,8 +118,9 @@ export const companyAdminService = {
 
   /** Tất cả công ty user hiện tại đang quản lý (từ user_companies). */
   async listMyCompanies(): Promise<ClientCompany[]> {
-    const { data } = await apiClient.get<{ ok: boolean; companies: ClientCompany[] }>("/companies")
-    return data.ok ? (data.companies ?? []) : []
+    const { data } = await apiClient.get<{ ok: boolean; companies: ClientCompany[]; message?: string }>("/companies")
+    if (!data.ok) throw new Error(data.message ?? "Không tải được danh sách công ty")
+    return data.companies ?? []
   },
 
   /** Tạo công ty khách hàng mới; backend tự gán creator vào user_companies. */

@@ -104,22 +104,6 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   )
 }
 
-// ─── helpers ─────────────────────────────────────────────────────────────────
-function _formatSource(source: string): string {
-  if (source.startsWith("ollama:")) return source.replace("ollama:", "")
-  if (source.startsWith("openai:")) return source.replace("openai:", "")
-  if (source.startsWith("claude:")) return "Claude"
-  if (source.startsWith("fallback:")) return "fallback"
-  if (source.startsWith("Local Risk Engine")) return "mart"
-  return source
-}
-
-/** Phát hiện câu hỏi về KH rủi ro THẤP để ẩn card top-risk mặc định */
-const LOW_RISK_KW = ["thấp nhất", "ít nhất", "an toàn nhất", "an toàn", "lowest", "ít rủi ro"] as const
-function isLowRiskQuestion(question: string): boolean {
-  const q = question.toLowerCase()
-  return LOW_RISK_KW.some((kw) => q.includes(kw))
-}
 
 // ─── AiBubble ─────────────────────────────────────────────────────────────────
 function AiBubble({
@@ -195,8 +179,8 @@ function AiBubble({
         {/* response */}
         {!msg.loading && !msg.error && msg.response && (
           <div className="rounded-2xl rounded-tl-sm bg-gradient-to-br from-violet-50/90 via-white to-sky-50/40 border border-violet-100/80 p-4 shadow-sm space-y-3 shadow-[inset_0_1px_0_0_rgba(255,255,255,.7)]">
-            {/* top risk card — ẩn khi user hỏi về KH rủi ro THẤP */}
-            {!isLowRiskQuestion(msg.question) && topRiskName && topRiskScore !== undefined && (
+            {/* top risk card — chỉ hiển thị khi intent là risk_customer */}
+            {msg.response.intent === "risk_customer" && topRiskName && topRiskScore !== undefined && (
               <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
                 <SectionTitle>Khách hàng rủi ro nhất</SectionTitle>
                 <p className="text-sm font-bold text-gray-900 leading-snug">{topRiskName}</p>
@@ -220,8 +204,8 @@ function AiBubble({
               </div>
             )}
 
-            {/* low risk card — chỉ hiển thị khi user hỏi về KH an toàn/rủi ro thấp */}
-            {isLowRiskQuestion(msg.question) && (msg.response?.items?.length ?? 0) > 0 && (
+            {/* low risk card — chỉ hiển thị khi intent là low_risk */}
+            {msg.response.intent === "low_risk" && (msg.response?.items?.length ?? 0) > 0 && (
               <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
                 <SectionTitle>Khách hàng rủi ro thấp nhất</SectionTitle>
                 <p className="text-[11px] text-slate-500 mb-2">Điểm càng thấp càng an toàn · sắp xếp tăng dần</p>
@@ -240,21 +224,26 @@ function AiBubble({
 
             {/* AI answer */}
             <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
-              <SectionTitle>
-                <span className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between mb-2 border-b border-violet-100/80 pb-2">
+                <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-violet-800">
                   Phân tích · khuyến nghị từ AI
-                  {msg.response.source && (
-                    <span className="text-[9px] font-normal text-violet-500 normal-case tracking-normal">
-                      ({_formatSource(msg.response.source)})
-                    </span>
-                  )}
-                </span>
-              </SectionTitle>
+                </p>
+                {msg.response.source && (
+                  <span className={cn(
+                    "text-[9px] font-semibold px-1.5 py-0.5 rounded-full",
+                    msg.response.llm_used
+                      ? "bg-violet-100 text-violet-700"
+                      : "bg-emerald-100 text-emerald-700",
+                  )}>
+                    {msg.response.llm_used ? "AI diễn giải" : "Tính toán hệ thống"}
+                  </span>
+                )}
+              </div>
               <div className="text-sm text-gray-800 whitespace-pre-line leading-relaxed">
                 {msg.response.answer}
               </div>
               {/* Ẩn "Số liệu liên quan" khi LOW_RISK vì items đã hiển thị trong card riêng bên trên */}
-              {!isLowRiskQuestion(msg.question) && (msg.response.items?.length ?? 0) > 0 && (
+              {msg.response.intent !== "low_risk" && (msg.response.items?.length ?? 0) > 0 && (
                 <div className="mt-3 pt-3 border-t border-violet-100/80">
                   <p className="text-[11px] font-semibold text-gray-900 flex items-center gap-1 mb-2">
                     <ListChecks className="w-3.5 h-3.5 text-violet-600" />
@@ -532,15 +521,6 @@ export default function AICopilotBox({
   const hasMessages = messages.length > 0
   const isAnyPending = messages.some((m) => m.loading)
 
-  // Model name extracted from last successful response source (e.g. "ollama:qwen2.5-coder:3b")
-  const activeModel = useMemo(() => {
-    const last = [...messages].reverse().find((m) => m.response?.source)
-    const src = last?.response?.source ?? ""
-    if (src.startsWith("ollama:")) return src.replace("ollama:", "")
-    if (src.startsWith("openai:")) return src.replace("openai:", "")
-    return ""
-  }, [messages])
-
   return (
     <div id="ai-copilot" className="space-y-4 scroll-mt-24 w-full min-w-0">
       {showContextBar ? <AiContextBar scopeHint={scopeHint} /> : null}
@@ -554,16 +534,9 @@ export default function AICopilotBox({
           <div className="flex-1 min-w-0">
             <h3 className="text-sm font-bold text-slate-900 tracking-tight leading-none flex items-center gap-1.5 flex-wrap">
               AI Copilot
-              {useLLM && (
-                <span className="text-[9px] font-bold bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded-full">
-                  Local LLM
-                </span>
-              )}
-              {useLLM && activeModel && (
-                <span className="text-[9px] font-normal text-slate-400 tracking-normal">
-                  · {activeModel}
-                </span>
-              )}
+              <span className="text-[9px] font-normal text-slate-400 tracking-normal">
+                · Qwen 2.5
+              </span>
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               Phân tích rủi ro · Dự báo doanh thu · Phân tích AI

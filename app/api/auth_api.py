@@ -1,8 +1,12 @@
 import sys
 import json
+import logging
+import traceback
 import time as _time_mod
 from pathlib import Path
 import re
+
+logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -402,14 +406,31 @@ def login():
 
         user = cursor.fetchone()
 
+        # [DEBUG] Log lookup result — không log password
+        _is_email = "@" in username
+        print(
+            f"[AUTH DEBUG] input={'email' if _is_email else 'username'} "
+            f"value='{username}' "
+            f"user_found={'yes id=' + str(user['id']) + ' role=' + str(user.get('role')) if user else 'NO'}",
+            flush=True,
+        )
+
         if not user:
             _record_login_event(username, "login_fail", "Tài khoản không tồn tại")
-            return jsonify({
-                "ok": False,
-                "message": "Tài khoản không tồn tại."
-            }), 401
+            _msg = (
+                f"Không tìm thấy tài khoản với email '{username}'. "
+                "Kiểm tra lại email hoặc liên hệ Admin để được cấp tài khoản."
+                if _is_email else
+                f"Không tìm thấy username '{username}'. "
+                "Kiểm tra lại tên đăng nhập hoặc dùng email thay thế."
+            )
+            return jsonify({"ok": False, "message": _msg}), 401
 
         if not _user_status_is_active(user.get("status")):
+            print(
+                f"[AUTH DEBUG] user id={user['id']} status={user.get('status')} → blocked",
+                flush=True,
+            )
             return jsonify({
                 "ok": False,
                 "message": "Tài khoản chưa được kích hoạt hoặc đã bị khóa."
@@ -417,10 +438,19 @@ def login():
 
         if not verify_password(password, user.get("password")):
             _record_login_event(username, "login_fail", "Mật khẩu sai")
+            print(
+                f"[AUTH DEBUG] user id={user['id']} password_check=FAIL",
+                flush=True,
+            )
             return jsonify({
                 "ok": False,
                 "message": "Mật khẩu không đúng."
             }), 401
+
+        print(
+            f"[AUTH DEBUG] user id={user['id']} password_check=OK → proceeding",
+            flush=True,
+        )
         _rehash_legacy_password_if_needed(cursor, int(user["id"]), str(user.get("password") or ""), password)
 
         role = str(user.get("role") or "").strip()
@@ -1859,7 +1889,7 @@ def _require_actor_any():
 @app.route("/api/companies", methods=["GET"])
 def api_list_companies():
     """
-    Danh sách công ty user hiện tại có quyền truy cập.
+    Danh sách công ty khách hàng (company_type='client') user có quyền truy cập.
     - CompanyAdmin / Accountant / Manager: công ty trong user_companies
     - SuperAdmin: tất cả (limit 500)
     """
@@ -1869,6 +1899,9 @@ def api_list_companies():
 
     role = actor.get("role")
     user_id = int(actor["id"])
+    user_email = actor.get("email", "?")
+
+    logger.info("[companies] GET user_id=%s email=%s role=%s", user_id, user_email, role)
 
     conn = None
     try:
@@ -1878,41 +1911,37 @@ def api_list_companies():
         if role == "SuperAdmin":
             cur.execute("""
                 SELECT c.id, c.name, c.tax, c.city, c.industry, c.phone, c.email,
-                       c.status, c.created_at,
-                       COALESCE(c.company_type, 'client') AS company_type,
+                       c.status, c.created_at, c.company_type,
                        (SELECT COUNT(*) FROM user_companies uc2 WHERE uc2.company_id = c.id) AS member_count
                 FROM companies c
-                WHERE COALESCE(c.company_type, 'client') = 'client'
+                WHERE c.company_type = 'client'
                 ORDER BY c.created_at DESC
                 LIMIT 500
             """)
         else:
             cur.execute("""
                 SELECT c.id, c.name, c.tax, c.city, c.industry, c.phone, c.email,
-                       c.status, c.created_at,
-                       COALESCE(c.company_type, 'client') AS company_type,
+                       c.status, c.created_at, c.company_type,
                        (SELECT COUNT(*) FROM user_companies uc2 WHERE uc2.company_id = c.id) AS member_count
                 FROM companies c
                 JOIN user_companies uc ON uc.company_id = c.id
                 WHERE uc.user_id = %s
-                  AND COALESCE(c.company_type, 'client') = 'client'
-                  AND c.id != (
-                      SELECT c2.id FROM companies c2
-                      WHERE c2.owner_user_id = %s
-                      ORDER BY c2.created_at ASC, c2.id ASC
-                      LIMIT 1
-                  )
+                  AND c.company_type = 'client'
                 ORDER BY c.created_at DESC
-            """, (user_id, user_id))
+            """, (user_id,))
 
         rows = cur.fetchall() or []
         for r in rows:
             if r.get("created_at") and hasattr(r["created_at"], "isoformat"):
                 r["created_at"] = r["created_at"].isoformat()
         cur.close()
+
+        logger.info("[companies] GET user_id=%s → %d companies", user_id, len(rows))
         return jsonify({"ok": True, "companies": rows, "total": len(rows)})
 
     except Exception as e:
+        logger.error("[companies] GET user_id=%s EXCEPTION: %s\n%s",
+                     user_id, str(e), traceback.format_exc())
         return jsonify({"ok": False, "message": str(e)}), 500
     finally:
         if conn:

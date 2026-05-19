@@ -92,6 +92,25 @@ _INSTRUCTION_ECHOES: frozenset[str] = frozenset([
     "Trả lời trực tiếp bằng tiếng Việt",
 ])
 
+# Focused system prompt cho intent-routed responses — ngắn hơn SYSTEM_PROMPT, không bias risk
+_INTENT_SYSTEM_PROMPT = (
+    "Bạn là trợ lý phân tích tài chính FIAM. "
+    "Chỉ trả lời đúng câu hỏi của người dùng dựa trên context được cung cấp. "
+    "Không tự mở rộng sang khách hàng rủi ro nếu câu hỏi không hỏi về rủi ro/khách hàng. "
+    "Nếu thiếu dữ liệu, nói rõ chưa đủ dữ liệu. "
+    "Trả lời ngắn gọn bằng tiếng Việt, ưu tiên số liệu cụ thể."
+)
+
+# System prompt cho explanation-only mode — LLM KHÔNG được tự chọn/xếp hạng
+_EXPLANATION_SYSTEM_PROMPT = (
+    "Bạn là trợ lý tài chính FIAM. "
+    "Backend hệ thống đã xác định và xếp hạng khách hàng rủi ro bằng thuật toán cố định. "
+    "Nhiệm vụ của bạn: diễn giải dữ liệu đã tính sẵn thành câu giải thích rõ ràng bằng tiếng Việt. "
+    "TUYỆT ĐỐI không được tự phân tích lại, thay đổi xếp hạng, hoặc đề cập khách hàng khác. "
+    "Chỉ giải thích lý do dựa trên các số liệu trong phần FACTS bên dưới. "
+    "Nếu không có đủ dữ liệu trong FACTS, nói rõ thiếu dữ liệu — không hallucinate tên khách hàng."
+)
+
 # ─── formatting helpers ───────────────────────────────────────────────────────
 
 def _fmt_bn(v: float) -> str:
@@ -127,6 +146,289 @@ def _pct_change(new: float, old: float) -> str:
     pct = (new - old) / abs(old) * 100
     arrow = "↑" if pct >= 0 else "↓"
     return f"{arrow}{abs(pct):.1f}%"
+
+
+# ─── DETERMINISTIC BACKEND HELPERS ───────────────────────────────────────────
+# Các hàm này tính toán kết quả trực tiếp từ mart data — không để LLM tự suy luận.
+
+def get_top_risk_customer(latest: pd.DataFrame) -> Optional[dict]:
+    """
+    Xác định KH rủi ro cao nhất theo ranking cố định:
+      risk_score_100 DESC → collection_gap DESC → outstanding DESC
+
+    Returns dict với structured facts, hoặc None nếu không đủ dữ liệu.
+    Cùng data => cùng kết quả (deterministic).
+    """
+    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    if not risk_col or len(latest) == 0:
+        return None
+
+    sort_cols = [risk_col]
+    ascending = [False]
+    if "collection_gap" in latest.columns:
+        sort_cols.append("collection_gap")
+        ascending.append(False)
+    if "outstanding" in latest.columns:
+        sort_cols.append("outstanding")
+        ascending.append(False)
+
+    top = latest.sort_values(sort_cols, ascending=ascending).iloc[0]
+
+    score   = int(top.get(risk_col, 0))
+    overdue = int(top["collection_gap"]) if "collection_gap" in top.index and not pd.isna(top.get("collection_gap", None)) and top.get("collection_gap", 0) > 0 else 0
+    debt    = float(top["outstanding"])  if "outstanding"    in top.index and not pd.isna(top.get("outstanding"))  else 0.0
+    prob    = float(top["risk_probability"]) if "risk_probability" in top.index and not pd.isna(top.get("risk_probability")) else 0.0
+
+    reasons: list[str] = []
+    if score >= 85:
+        reasons.append(f"Điểm rủi ro {score}/100 — nguy kịch (≥85)")
+    elif score >= 70:
+        reasons.append(f"Điểm rủi ro {score}/100 — cao (≥70)")
+    else:
+        reasons.append(f"Điểm rủi ro {score}/100")
+    if overdue > 90:
+        reasons.append(f"Quá hạn {overdue} ngày (nghiêm trọng, >90 ngày)")
+    elif overdue > 60:
+        reasons.append(f"Quá hạn {overdue} ngày")
+    elif overdue > 0:
+        reasons.append(f"Quá hạn {overdue} ngày")
+    if debt > 0:
+        reasons.append(f"Dư nợ {_fmt_bn(debt)}")
+    if prob > 0.5:
+        reasons.append(f"Xác suất vỡ nợ {prob * 100:.0f}%")
+
+    action = _safe_str(top.get("action_suggestion", ""), 80)
+
+    logger.debug(
+        "[get_top_risk] name=%s score=%d overdue=%d debt=%s reasons=%d",
+        _safe_name(top), score, overdue, _fmt_bn(debt), len(reasons),
+    )
+    return {
+        "customer_name":      _safe_name(top),
+        "risk_score":         score,
+        "overdue_days":       overdue,
+        "total_debt":         debt,
+        "total_debt_fmt":     _fmt_bn(debt),
+        "risk_probability":   prob,
+        "reasons":            reasons,
+        "action_suggestion":  action if action and action.lower() not in ("nan", "none", "") else "",
+    }
+
+
+def get_forecast_summary(df: pd.DataFrame, latest: pd.DataFrame) -> dict:
+    """Tóm tắt doanh thu / thanh toán — thêm trend direction, payment_rate, confidence."""
+    total_sales   = float(df["total_sales"].sum())     if "total_sales"   in df.columns     else 0.0
+    total_payment = float(df["total_payment"].sum())   if "total_payment" in df.columns     else 0.0
+    total_out     = float(latest["outstanding"].sum()) if "outstanding"   in latest.columns else 0.0
+
+    trend: dict           = {}
+    months_with_data: int = 0
+    trend_direction       = "stable"   # "up" | "down" | "stable"
+
+    if "total_sales" in df.columns and "month" in df.columns:
+        monthly = df.groupby("month")["total_sales"].sum().sort_index()
+        tail3   = monthly.tail(3)
+        months_with_data = len(tail3)
+        trend["monthly_sales"] = {str(m): float(v) for m, v in tail3.items()}
+        if len(tail3) >= 2:
+            chg = _pct_change(float(tail3.iloc[-1]), float(tail3.iloc[-2]))
+            trend["change"] = chg
+            try:
+                pct_val = float(chg.replace("↑", "").replace("↓", "").replace("%", ""))
+                if "↑" in chg and pct_val > 5:
+                    trend_direction = "up"
+                elif "↓" in chg and pct_val > 5:
+                    trend_direction = "down"
+            except (ValueError, AttributeError):
+                pass
+
+    payment_trend: dict = {}
+    if "total_payment" in df.columns and "month" in df.columns:
+        monthly_p = df.groupby("month")["total_payment"].sum().sort_index()
+        tail3_p   = monthly_p.tail(3)
+        if len(tail3_p) >= 2:
+            chg_p = _pct_change(float(tail3_p.iloc[-1]), float(tail3_p.iloc[-2]))
+            payment_trend["change"] = chg_p
+            payment_trend["values"] = {str(m): float(v) for m, v in tail3_p.items()}
+
+    payment_rate_pct = round(total_payment / total_sales * 100, 1) if total_sales > 0 else 0.0
+
+    if months_with_data >= 3 and payment_rate_pct >= 70 and trend_direction != "down":
+        confidence = "Cao"
+    elif months_with_data >= 2 and payment_rate_pct >= 40:
+        confidence = "Trung bình"
+    else:
+        confidence = "Thấp"
+
+    return {
+        "total_sales":            total_sales,
+        "total_sales_fmt":        _fmt_bn(total_sales),
+        "total_payment":          total_payment,
+        "total_payment_fmt":      _fmt_bn(total_payment),
+        "total_outstanding":      total_out,
+        "total_outstanding_fmt":  _fmt_bn(total_out),
+        "payment_rate_pct":       payment_rate_pct,
+        "months_with_data":       months_with_data,
+        "trend":                  trend,
+        "payment_trend":          payment_trend,
+        "trend_direction":        trend_direction,
+        "confidence":             confidence,
+    }
+
+
+def get_debt_summary(latest: pd.DataFrame) -> dict:
+    """Tổng hợp dư nợ và aging quá hạn — thêm overdue_pct, biggest_bucket."""
+    total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    n_kh      = len(latest)
+
+    aging: dict      = {}
+    overdue_pct      = 0.0
+    biggest_bucket   = ""
+    biggest_bucket_n = 0
+
+    if "collection_gap" in latest.columns and n_kh > 0:
+        ov = latest[latest["collection_gap"] > 0]
+        if not ov.empty:
+            le_30  = int((ov["collection_gap"] <= 30).sum())
+            b31_60 = int(((ov["collection_gap"] > 30) & (ov["collection_gap"] <= 60)).sum())
+            b61_90 = int(((ov["collection_gap"] > 60) & (ov["collection_gap"] <= 90)).sum())
+            gt_90  = int((ov["collection_gap"] > 90).sum())
+            ov_amt = float(ov["outstanding"].sum()) if "outstanding" in ov.columns else 0.0
+
+            aging = {
+                "le_30":          le_30,
+                "31_60":          b31_60,
+                "61_90":          b61_90,
+                "gt_90":          gt_90,
+                "overdue_amount": ov_amt,
+            }
+            overdue_pct = round(ov_amt / total_out * 100, 1) if total_out > 0 else 0.0
+
+            buckets = {">90 ngày": gt_90, "61–90 ngày": b61_90, "31–60 ngày": b31_60, "≤30 ngày": le_30}
+            biggest_bucket, biggest_bucket_n = max(buckets.items(), key=lambda x: x[1])
+
+    return {
+        "total_outstanding":     total_out,
+        "total_outstanding_fmt": _fmt_bn(total_out),
+        "n_customers":           n_kh,
+        "aging":                 aging,
+        "overdue_pct":           overdue_pct,
+        "biggest_bucket":        biggest_bucket,
+        "biggest_bucket_n":      biggest_bucket_n,
+    }
+
+
+def get_critical_alerts(alerts: Optional[list]) -> list:
+    """Trả danh sách alert đang mở — deterministic."""
+    if not alerts:
+        return []
+    return [a for a in alerts if a.get("status") != "resolved"][:5]
+
+
+def get_low_risk_customer(latest: pd.DataFrame, n: int = 5) -> Optional[dict]:
+    """
+    Top N KH rủi ro THẤP nhất — sort ASC theo risk_score_100.
+    Deterministic: cùng data => cùng kết quả.
+    """
+    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    if not risk_col or len(latest) == 0:
+        return None
+
+    top_n = latest.nsmallest(min(n, len(latest)), risk_col)
+    rows: list[dict] = []
+    for _, row in top_n.iterrows():
+        debt = float(row.get("outstanding", 0)) if not pd.isna(row.get("outstanding", None)) else 0.0
+        rows.append({
+            "customer_name": _safe_name(row),
+            "risk_score":    int(row.get(risk_col, 0)),
+            "total_debt":    debt,
+            "total_debt_fmt": _fmt_bn(debt),
+        })
+
+    logger.debug("[get_low_risk] top1=%s score=%d n=%d", rows[0]["customer_name"], rows[0]["risk_score"], len(rows))
+    return {
+        "top_low_risk":  rows,
+        "count":         len(rows),
+        "lowest_score":  rows[0]["risk_score"] if rows else 0,
+        "lowest_name":   rows[0]["customer_name"] if rows else "",
+    }
+
+
+def get_alert_summary(alerts: Optional[list]) -> dict:
+    """Tổng hợp cảnh báo đang mở — deterministic."""
+    if not alerts:
+        return {"open_count": 0, "alerts": [], "has_critical": False}
+
+    open_al = [a for a in alerts if a.get("status") != "resolved"]
+    top5 = [
+        {
+            "title":    _safe_str(a.get("message") or a.get("title", ""), 80),
+            "status":   a.get("status", ""),
+            "severity": str(a.get("severity", a.get("level", ""))),
+        }
+        for a in open_al[:5]
+    ]
+    has_critical = any(
+        str(a.get("severity", a.get("level", ""))).lower() in ("critical", "high", "cao", "nguy kịch")
+        for a in open_al
+    )
+    logger.debug("[get_alert_summary] open=%d has_critical=%s", len(open_al), has_critical)
+    return {"open_count": len(open_al), "alerts": top5, "has_critical": has_critical}
+
+
+def get_task_summary(tasks: Optional[list]) -> dict:
+    """Tổng hợp task đang chờ xử lý — deterministic."""
+    if not tasks:
+        return {"pending_count": 0, "tasks": []}
+
+    pending = [t for t in tasks if t.get("state") in ("todo", "in_progress")]
+    top5 = [
+        {
+            "title":    _safe_str(t.get("title", ""), 60),
+            "priority": t.get("priority", ""),
+            "state":    t.get("state", ""),
+        }
+        for t in pending[:5]
+    ]
+    logger.debug("[get_task_summary] pending=%d", len(pending))
+    return {"pending_count": len(pending), "tasks": top5}
+
+
+def get_expected_loss_summary(latest: pd.DataFrame) -> dict:
+    """Expected loss = Σ(risk_probability × outstanding) — deterministic."""
+    exp_loss = 0.0
+    if "risk_probability" in latest.columns and "outstanding" in latest.columns:
+        exp_loss = float(
+            (latest["risk_probability"].fillna(0) * latest["outstanding"].fillna(0)).sum()
+        )
+
+    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    critical = int((latest[risk_col] >= 85).sum()) if risk_col else 0
+    high     = int((latest[risk_col] >= 70).sum()) if risk_col else 0
+
+    logger.debug("[get_expected_loss] exp_loss=%s critical=%d high=%d", _fmt_bn(exp_loss), critical, high)
+    return {
+        "expected_loss":      exp_loss,
+        "expected_loss_fmt":  _fmt_bn(exp_loss),
+        "critical_count":     critical,
+        "high_risk_count":    high,
+    }
+
+
+def get_risk_distribution(latest: pd.DataFrame) -> dict:
+    """Phân phối risk score theo 4 bucket — deterministic."""
+    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    n = len(latest)
+    if not risk_col or n == 0:
+        return {"n_customers": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}
+
+    critical = int((latest[risk_col] >= 85).sum())
+    high     = int(((latest[risk_col] >= 70) & (latest[risk_col] < 85)).sum())
+    medium   = int(((latest[risk_col] >= 40) & (latest[risk_col] < 70)).sum())
+    low      = int((latest[risk_col] < 40).sum())
+
+    logger.debug("[get_risk_dist] n=%d crit=%d high=%d med=%d low=%d", n, critical, high, medium, low)
+    return {"n_customers": n, "critical": critical, "high": high, "medium": medium, "low": low}
 
 
 # ─── REAL DATA CONTEXT PIPELINE ──────────────────────────────────────────────
@@ -353,6 +655,63 @@ def _is_low_risk_intent(q: str) -> bool:
     return any(kw in q for kw in _LOW_RISK_MODIFIERS)
 
 
+# ─── Intent keyword sets cho detect_intent() ─────────────────────────────────
+_REVENUE_KW = frozenset({
+    "doanh thu", "dự báo", "forecast", "tháng tới", "quý tới",
+    "tăng trưởng", "revenue", "cashflow", "dòng tiền", "kế hoạch doanh thu",
+    "doanh số", "bán hàng",
+})
+_RISK_CUSTOMER_KW = frozenset({
+    "rủi ro", "risk", "nợ xấu", "điểm rủi ro", "cao nhất", "nguy hiểm",
+    "nguy kịch", "score", "điểm số", "khách hàng rủi ro",
+})
+_DEBT_INTENT_KW = frozenset({
+    "dư nợ", "công nợ", "phải thu", "quá hạn", "debt", "aging", "overdue",
+})
+_ALERT_INTENT_KW = frozenset({
+    "cảnh báo", "alert", "xử lý gấp", "ưu tiên", "khẩn cấp",
+})
+_TASK_INTENT_KW = frozenset({
+    "tạo việc", "task", "follow-up", "nhắc nhở", "thu hồi",
+})
+_EXPECTED_LOSS_KW = frozenset({
+    "expected loss", "tổn thất kỳ vọng", "tổn thất dự báo",
+    "expected", "loss dự kiến", "mất mát dự báo", "el ",
+})
+
+
+def detect_intent(question: str) -> str:
+    """
+    Nhận diện intent từ câu hỏi người dùng.
+    Priority: expected_loss > revenue_forecast > risk_customer > debt > alerts > tasks > general.
+    LOW_RISK được xử lý riêng bởi _is_low_risk_intent() trước khi gọi hàm này.
+    """
+    q = question.lower()
+
+    if any(k in q for k in _EXPECTED_LOSS_KW):
+        return "expected_loss"
+
+    # Revenue/forecast — check trước risk để tránh "doanh thu cao nhất" bị nhận nhầm risk
+    if any(k in q for k in _REVENUE_KW):
+        if "khách hàng" in q and any(k in q for k in ("rủi ro", "nguy kịch", "risk")):
+            return "risk_customer"
+        return "revenue_forecast"
+
+    if any(k in q for k in _RISK_CUSTOMER_KW):
+        return "risk_customer"
+
+    if any(k in q for k in _DEBT_INTENT_KW):
+        return "debt"
+
+    if any(k in q for k in _ALERT_INTENT_KW):
+        return "alerts"
+
+    if any(k in q for k in _TASK_INTENT_KW):
+        return "tasks"
+
+    return "general"
+
+
 def _slim_context(question: str, full_context: str, max_chars: int = 500) -> str:
     """
     Lọc context theo intent của câu hỏi, chỉ giữ các section liên quan.
@@ -416,6 +775,261 @@ def _slim_context(question: str, full_context: str, max_chars: int = 500) -> str
         total += needed
 
     return "\n".join(result) if result else full_context[:max_chars]
+
+
+# ─── Intent-specific context builders ────────────────────────────────────────
+# Mỗi hàm chỉ build context liên quan tới intent, tối đa ~1000-1200 ký tự.
+# KHÔNG dump full JSON, KHÔNG đưa top-risk vào revenue context.
+
+def build_revenue_context(df: pd.DataFrame, latest: pd.DataFrame, display_year: int) -> str:
+    """Doanh thu, thanh toán, dự báo — KHÔNG có top risk customers."""
+    parts = [f"[Doanh thu & Dự báo — Năm {display_year}]"]
+
+    total_sales   = float(df["total_sales"].sum())   if "total_sales"   in df.columns      else 0.0
+    total_payment = float(df["total_payment"].sum()) if "total_payment" in df.columns      else 0.0
+    outstanding   = float(latest["outstanding"].sum()) if "outstanding" in latest.columns  else 0.0
+    parts.append(
+        f"DS tích lũy: {_fmt_bn(total_sales)} | Thu tiền: {_fmt_bn(total_payment)} | Dư nợ: {_fmt_bn(outstanding)}"
+    )
+
+    if "total_sales" in df.columns and "month" in df.columns:
+        monthly = df.groupby("month")["total_sales"].sum().sort_index()
+        tail3   = monthly.tail(3)
+        if len(tail3) >= 2:
+            trend = [f"{str(m)[-7:]}: {_fmt_bn(float(v))}" for m, v in tail3.items()]
+            chg   = _pct_change(float(tail3.iloc[-1]), float(tail3.iloc[-2]))
+            parts.append(f"DS 3 tháng: {' → '.join(trend)} ({chg})")
+
+    if "total_payment" in df.columns and "month" in df.columns:
+        monthly_p = df.groupby("month")["total_payment"].sum().sort_index()
+        tail3_p   = monthly_p.tail(3)
+        if len(tail3_p) >= 2:
+            trend_p = [f"{str(m)[-7:]}: {_fmt_bn(float(v))}" for m, v in tail3_p.items()]
+            chg_p   = _pct_change(float(tail3_p.iloc[-1]), float(tail3_p.iloc[-2]))
+            parts.append(f"Thu tiền 3 tháng: {' → '.join(trend_p)} ({chg_p})")
+
+    return "\n".join(parts)
+
+
+def build_risk_context(df: pd.DataFrame, latest: pd.DataFrame, display_year: int) -> str:
+    """Top 5 khách hàng rủi ro cao — chỉ dùng khi intent=risk_customer."""
+    parts    = [f"[Khách hàng rủi ro — Năm {display_year}]"]
+    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    n_kh     = len(latest)
+
+    if not risk_col or n_kh == 0:
+        return "\n".join(parts + ["Chưa có dữ liệu risk score."])
+
+    critical = int((latest[risk_col] >= 85).sum())
+    high     = int(((latest[risk_col] >= 70) & (latest[risk_col] < 85)).sum())
+    parts.append(f"Nguy kịch ≥85: {critical} | Cao 70-84: {high}")
+
+    top5 = latest.nlargest(min(5, n_kh), risk_col)
+    parts.append("Top KH rủi ro:")
+    for i, (_, row) in enumerate(top5.iterrows()):
+        score  = int(row.get(risk_col, 0))
+        out    = _fmt_bn(float(row["outstanding"])) if "outstanding" in row.index and not pd.isna(row.get("outstanding")) else "N/A"
+        gap    = int(row["collection_gap"]) if "collection_gap" in row.index and not pd.isna(row.get("collection_gap", None)) and row.get("collection_gap", 0) > 0 else 0
+        action = _safe_str(row.get("action_suggestion"), 50)
+        parts.append(
+            f"  {i+1}. {_safe_name(row)}: {score}/100 | Nợ:{out}"
+            + (f" QH:{gap}d" if gap > 0 else "")
+            + (f" → {action}" if action and action.lower() not in ("nan", "none", "") else "")
+        )
+
+    return "\n".join(parts)
+
+
+def build_risk_explanation_context(facts: dict, display_year: int) -> str:
+    """
+    Context cho LLM để GIẢI THÍCH top risk customer đã được backend xác định.
+    LLM không được tự chọn/xếp hạng — chỉ diễn giải facts đã có.
+    """
+    name    = facts["customer_name"]
+    score   = facts["risk_score"]
+    overdue = facts["overdue_days"]
+    debt_fmt = facts["total_debt_fmt"]
+    reasons  = facts["reasons"]
+    action   = facts.get("action_suggestion", "")
+
+    lines = [
+        f"[FACTS — đã xác định bởi backend, năm {display_year}]",
+        f"KHÁCH HÀNG RỦI RO CAO NHẤT: {name}",
+        f"ĐIỂM RỦI RO: {score}/100",
+        f"QUÁ HẠN: {overdue} ngày" if overdue > 0 else "QUÁ HẠN: 0 ngày (chưa quá hạn)",
+        f"DƯ NỢ: {debt_fmt}",
+    ]
+    if reasons:
+        lines.append("LÝ DO BACKEND XẾP HẠNG CAO NHẤT:")
+        for r in reasons:
+            lines.append(f"  - {r}")
+    if action:
+        lines.append(f"ĐỀ XUẤT HÀNH ĐỘNG: {action}")
+
+    lines += [
+        "",
+        "YÊU CẦU: Viết 3-5 câu giải thích tại sao đây là khách hàng rủi ro cao nhất, "
+        "trích dẫn đúng tên và số liệu từ FACTS ở trên. "
+        "KHÔNG đề cập hay so sánh với khách hàng khác. "
+        "KHÔNG thay đổi tên hoặc số liệu đã cho.",
+    ]
+    return "\n".join(lines)
+
+
+def _build_deterministic_risk_answer(facts: dict, display_year: int) -> dict:
+    """
+    Câu trả lời hoàn toàn deterministic cho risk_customer intent.
+    Dùng khi LLM fail hoặc không khả dụng — cùng facts => cùng output.
+    """
+    name     = facts["customer_name"]
+    score    = facts["risk_score"]
+    overdue  = facts["overdue_days"]
+    debt_fmt = facts["total_debt_fmt"]
+    reasons  = facts["reasons"]
+    action   = facts.get("action_suggestion", "")
+
+    lines = [f"Khách hàng rủi ro cao nhất hiện tại là {name} vì:"]
+    for r in reasons:
+        lines.append(f"- {r}")
+    if action:
+        lines.append(f"Đề xuất hành động: {action}.")
+
+    items = [
+        {"label": "Khách hàng",   "value": name},
+        {"label": "Điểm rủi ro",  "value": f"{score}/100"},
+        {"label": "Dư nợ",        "value": debt_fmt},
+    ]
+    if overdue > 0:
+        items.append({"label": "Quá hạn", "value": f"{overdue} ngày"})
+
+    logger.info("[deterministic_risk] name=%s score=%d overdue=%d", name, score, overdue)
+    return {
+        "answer":              "\n".join(lines),
+        "items":               items[:5],
+        "has_action":          True,
+        "suggested_questions": [
+            "Top 5 khách hàng rủi ro cao nhất là ai?",
+            "Lịch sử thanh toán của khách hàng này thế nào?",
+            "Gợi ý hành động thu hồi cụ thể cho khách hàng này?",
+        ],
+        "source": "deterministic:risk_engine",
+    }
+
+
+def build_debt_context(df: pd.DataFrame, latest: pd.DataFrame, display_year: int) -> str:
+    """Dư nợ, aging quá hạn — KHÔNG bias sang risk score."""
+    parts    = [f"[Dư nợ & Công nợ — Năm {display_year}]"]
+    n_kh     = len(latest)
+    total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    parts.append(f"Tổng dư nợ: {_fmt_bn(total_out)} | KH: {n_kh}")
+
+    if "collection_gap" in latest.columns and n_kh > 0:
+        ov = latest[latest["collection_gap"] > 0]
+        if not ov.empty:
+            b30  = int((ov["collection_gap"] <= 30).sum())
+            b60  = int(((ov["collection_gap"] > 30) & (ov["collection_gap"] <= 60)).sum())
+            b90  = int(((ov["collection_gap"] > 60) & (ov["collection_gap"] <= 90)).sum())
+            b90p = int((ov["collection_gap"] > 90).sum())
+            ov_amt = float(ov["outstanding"].sum()) if "outstanding" in ov.columns else 0.0
+            parts.append(f"Aging: ≤30d:{b30} | 31-60d:{b60} | 61-90d:{b90} | >90d:{b90p}")
+            parts.append(f"Nợ quá hạn tổng: {_fmt_bn(ov_amt)}")
+
+    if "outstanding" in latest.columns and n_kh > 0:
+        top3 = latest.nlargest(min(3, n_kh), "outstanding")
+        parts.append("Top dư nợ lớn:")
+        for i, (_, row) in enumerate(top3.iterrows()):
+            gap = int(row.get("collection_gap", 0)) if not pd.isna(row.get("collection_gap", None)) else 0
+            parts.append(f"  {i+1}. {_safe_name(row)}: {_fmt_bn(float(row.get('outstanding', 0)))} | QH:{gap}d")
+
+    return "\n".join(parts)
+
+
+def build_alert_context(alerts: Optional[list], tasks: Optional[list]) -> str:
+    """Cảnh báo đang mở và việc ưu tiên."""
+    parts = ["[Cảnh báo & Việc cần xử lý]"]
+
+    if alerts:
+        open_al = [a for a in alerts if a.get("status") != "resolved"]
+        if open_al:
+            parts.append(f"Cảnh báo đang mở ({len(open_al)}):")
+            for a in open_al[:5]:
+                msg = _safe_str(a.get("message") or a.get("title", ""), 80)
+                parts.append(f"  ⚠ {msg}")
+
+    if tasks:
+        pending = [t for t in tasks if t.get("state") in ("todo", "in_progress")]
+        if pending:
+            parts.append(f"Việc chờ xử lý ({len(pending)}):")
+            for t in pending[:5]:
+                parts.append(f"  □ {_safe_str(t.get('title', ''), 60)} [{t.get('priority', '')}]")
+
+    if len(parts) == 1:
+        parts.append("Không có cảnh báo hoặc việc đang chờ.")
+
+    return "\n".join(parts)
+
+
+def build_task_context(tasks: Optional[list], latest: pd.DataFrame) -> str:
+    """Task thu hồi và KH quá hạn cần ưu tiên."""
+    parts = ["[Task & Follow-up]"]
+
+    if tasks:
+        pending = [t for t in tasks if t.get("state") in ("todo", "in_progress")]
+        if pending:
+            parts.append(f"Task chờ ({len(pending)}):")
+            for t in pending[:5]:
+                parts.append(
+                    f"  □ {_safe_str(t.get('title', ''), 60)} | {t.get('priority', '')} | {t.get('state', '')}"
+                )
+
+    if "collection_gap" in latest.columns and len(latest) > 0:
+        ov = latest[latest["collection_gap"] > 30]
+        if not ov.empty:
+            top3 = ov.nlargest(min(3, len(ov)), "collection_gap")
+            parts.append("KH quá hạn ưu tiên:")
+            for _, row in top3.iterrows():
+                gap = int(row.get("collection_gap", 0))
+                parts.append(f"  • {_safe_name(row)}: QH {gap}d | {_fmt_bn(float(row.get('outstanding', 0)))}")
+
+    if len(parts) == 1:
+        parts.append("Không có task đang chờ xử lý.")
+
+    return "\n".join(parts)
+
+
+def build_general_context(
+    df: pd.DataFrame,
+    latest: pd.DataFrame,
+    display_year: int,
+    alerts: Optional[list] = None,
+) -> str:
+    """KPI tóm tắt ngắn — KHÔNG bias sang top risk customers."""
+    parts  = [f"[Tóm tắt FIAM — Năm {display_year}]"]
+    n_kh   = len(latest)
+    total_out   = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    total_sales = float(df["total_sales"].sum())     if "total_sales"  in df.columns    else 0.0
+
+    risk_col  = "risk_score_100" if "risk_score_100" in latest.columns else None
+    high_risk = int((latest[risk_col] >= 70).sum()) if risk_col else 0
+
+    parts.append(f"KH: {n_kh} | Dư nợ: {_fmt_bn(total_out)} | DS: {_fmt_bn(total_sales)}")
+    if risk_col:
+        parts.append(f"KH rủi ro cao (≥70): {high_risk}/{n_kh}")
+
+    if "total_payment" in df.columns and "month" in df.columns:
+        monthly = df.groupby("month")["total_payment"].sum().sort_index()
+        tail2   = monthly.tail(2)
+        if len(tail2) == 2:
+            chg = _pct_change(float(tail2.iloc[-1]), float(tail2.iloc[-2]))
+            if chg:
+                parts.append(f"Thu tiền tháng gần nhất: {chg} so tháng trước")
+
+    if alerts:
+        open_al = [a for a in alerts if a.get("status") != "resolved"]
+        if open_al:
+            parts.append(f"Cảnh báo đang mở: {len(open_al)}")
+
+    return "\n".join(parts)
 
 
 # ─── JSON response parser ─────────────────────────────────────────────────────
@@ -536,18 +1150,18 @@ def _is_bad_ollama_response(raw: str) -> bool:
     return any(frag in text for frag in _INSTRUCTION_ECHOES)
 
 
-def _build_ollama_prompt(question: str, slim: str, role_label: str) -> str:
+def _build_ollama_prompt(question: str, slim: str, role_label: str, intent: str = "general") -> str:
     """
-    Prompt cho Qwen 3B — yêu cầu plain Vietnamese text, không JSON.
-    Inject dữ liệu thực trực tiếp thay vì placeholder.
-    temperature=0.1 set ở payload để giảm hallucination/lặp.
+    Prompt cho Qwen 3B — plain Vietnamese text, intent-aware, không JSON.
+    Dùng _INTENT_SYSTEM_PROMPT để tránh bias luôn nhắc top-risk.
     """
-    data_block = f"Dữ liệu mart:\n{slim}\n\n" if slim.strip() else ""
+    data_block = f"Dữ liệu:\n{slim}\n\n" if slim.strip() else ""
     return (
-        "Bạn là chuyên gia phân tích rủi ro tài chính FIAM Việt Nam.\n"
-        "Trả lời trực tiếp bằng tiếng Việt tự nhiên.\n"
-        "Không giải thích yêu cầu. Không lặp lại câu hỏi. Không dùng markdown. Không viết JSON.\n\n"
+        f"{_INTENT_SYSTEM_PROMPT}\n"
+        "Trả lời trực tiếp bằng tiếng Việt. "
+        "Không lặp câu hỏi. Không dùng markdown. Không viết JSON.\n\n"
         f"{data_block}"
+        f"intent: {intent}\n"
         f"Câu hỏi ({role_label}): {question[:150]}\n\n"
         "Trả lời:"
     )
@@ -555,32 +1169,33 @@ def _build_ollama_prompt(question: str, slim: str, role_label: str) -> str:
 
 # ─── Ollama local LLM backend ─────────────────────────────────────────────────
 
-def _ask_ollama(question: str, context: str, role: str) -> dict:
+def _ask_ollama(question: str, context: str, role: str, intent: str = "general") -> dict:
     """
-    Gọi Ollama /api/generate — prompt tối đa ~1000 ký tự, timeout 45s.
-    Lọc context theo intent để giảm tải cho model 3B.
+    Gọi Ollama /api/generate — context đã được build theo intent, timeout 60s.
+    context truyền vào đã là intent-specific (ngắn), không cần _slim_context nữa.
     """
     import time
     import requests
 
     model   = os.getenv("OLLAMA_MODEL",    "qwen2.5-coder:3b")
     base    = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-    timeout = 45  # cứng 45s — quá thì fallback rule-based, không treo frontend
+    timeout = 60  # 60s — đủ cho 3B, không treo frontend quá lâu
 
-    slim       = _slim_context(question, context, max_chars=500)
     role_label = "quản lý" if role == "admin" else "kế toán"
     url        = f"{base}/api/generate"
 
-    # Plain-text prompt — không yêu cầu JSON để tránh Qwen echo instruction
-    prompt = _build_ollama_prompt(question, slim, role_label)
+    # context đã ngắn (intent-specific), chỉ trim hard nếu vượt 1200 ký tự
+    slim   = context[:1200] if len(context) > 1200 else context
+    prompt = _build_ollama_prompt(question, slim, role_label, intent)
 
     payload = {
         "model":  model,
         "prompt": prompt,
         "stream": False,
         "options": {
-            "temperature": 0.1,   # thấp để giảm hallucination/lặp instruction
-            "num_predict": 150,
+            "temperature": 0.2,   # hơi cao hơn 0.1 để câu trả lời tự nhiên hơn
+            "top_p":       0.8,
+            "num_predict": 400,   # đủ token cho câu trả lời hoàn chỉnh
             "num_ctx":     1024,
             "stop":        ["</s>", "<|im_end|>", "\n\n\n"],
         },
@@ -588,12 +1203,12 @@ def _ask_ollama(question: str, context: str, role: str) -> dict:
 
     t0 = time.time()
     print(
-        f"[ollama_call] url={url} model={model} timeout={timeout} prompt_len={len(prompt)}",
+        f"[ollama_call] url={url} model={model} timeout={timeout} intent={intent} prompt_len={len(prompt)}",
         flush=True,
     )
     logger.info(
-        "[ollama_call] model=%s prompt_len=%d slim_len=%d q=%r",
-        model, len(prompt), len(slim), question[:80],
+        "[ollama_call] model=%s intent=%s prompt_len=%d context_len=%d q=%r",
+        model, intent, len(prompt), len(slim), question[:80],
     )
 
     try:
@@ -655,7 +1270,12 @@ def _ask_ollama(question: str, context: str, role: str) -> dict:
 
 # ─── OpenAI backend ───────────────────────────────────────────────────────────
 
-def _ask_openai(question: str, context: str, role: str) -> dict:
+def _ask_openai(
+    question: str,
+    context: str,
+    role: str,
+    system_prompt_override: Optional[str] = None,
+) -> dict:
     """Gọi OpenAI ChatCompletion (COPILOT_MODE=openai)."""
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY chưa cấu hình trong .env.")
@@ -663,19 +1283,21 @@ def _ask_openai(question: str, context: str, role: str) -> dict:
     from openai import OpenAI
 
     client       = OpenAI(api_key=OPENAI_API_KEY)
+    sys_prompt   = system_prompt_override or SYSTEM_PROMPT
     role_label   = "quản lý" if role == "admin" else "kế toán"
     user_content = f"{context}\n\nCâu hỏi của {role_label}: {question}\n\n{JSON_INSTRUCTION}"
 
-    logger.info("[copilot/openai] model=%s question=%r", OPENAI_MODEL, question[:80])
+    logger.info("[copilot/openai] model=%s question=%r explanation_mode=%s",
+                OPENAI_MODEL, question[:80], system_prompt_override is not None)
 
     response = client.chat.completions.create(
         model=OPENAI_MODEL,
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user",   "content": user_content},
         ],
         max_tokens=1024,
-        temperature=0.2,
+        temperature=0.1,
         response_format={"type": "text"},
     )
     raw = response.choices[0].message.content or ""
@@ -688,7 +1310,12 @@ def _ask_openai(question: str, context: str, role: str) -> dict:
 
 # ─── Claude (Anthropic) backend ───────────────────────────────────────────────
 
-def _ask_claude(question: str, context: str, role: str) -> dict:
+def _ask_claude(
+    question: str,
+    context: str,
+    role: str,
+    system_prompt_override: Optional[str] = None,
+) -> dict:
     """Gọi Anthropic Claude (COPILOT_MODE=claude)."""
     if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY chưa cấu hình trong .env.")
@@ -696,15 +1323,17 @@ def _ask_claude(question: str, context: str, role: str) -> dict:
     import anthropic
 
     client       = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    sys_prompt   = system_prompt_override or SYSTEM_PROMPT
     role_label   = "quản lý" if role == "admin" else "kế toán"
     user_content = f"{context}\n\nCâu hỏi của {role_label}: {question}\n\n{JSON_INSTRUCTION}"
 
-    logger.info("[copilot/claude] model=%s question=%r", CLAUDE_MODEL, question[:80])
+    logger.info("[copilot/claude] model=%s question=%r explanation_mode=%s",
+                CLAUDE_MODEL, question[:80], system_prompt_override is not None)
 
     msg = client.messages.create(
         model=CLAUDE_MODEL,
         max_tokens=1024,
-        system=SYSTEM_PROMPT,
+        system=sys_prompt,
         messages=[{"role": "user", "content": user_content}],
     )
     raw = msg.content[0].text if msg.content else ""
@@ -780,10 +1409,13 @@ def _fallback_answer(
     latest: pd.DataFrame,
     role: str,
     display_year: int,
+    intent: str = "general",
+    alerts: Optional[list] = None,
+    tasks: Optional[list] = None,
 ) -> dict:
     """
     Local Risk Engine — phân tích trực tiếp từ mart data khi LLM không khả dụng.
-    Nhận biết intent LOW_RISK và trả kết quả sort ASC thay vì DESC.
+    Route theo intent để tránh luôn trả top-risk bất kể câu hỏi.
     """
     total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
     n_kh      = len(latest)
@@ -794,7 +1426,7 @@ def _fallback_answer(
     q = question.lower()
 
     # ── LOW_RISK intent: sort ASC, lấy tên cụ thể từ nsmallest() ─────────────
-    if _is_low_risk_intent(q):
+    if intent == "low_risk" or _is_low_risk_intent(q):
         # Guard: cần cột risk_score và ít nhất 1 KH
         if not risk_col or n_kh == 0:
             logger.warning("[local_mart] low_risk: thiếu cột risk_score_100 hoặc không có dữ liệu KH")
@@ -853,30 +1485,168 @@ def _fallback_answer(
             "source": "Local Risk Engine:low_risk",
         }
 
-    # ── HIGH_RISK / tổng quan (mặc định) ──────────────────────────────────────
-    top_risk_str = ""
-    if risk_col and n_kh > 0:
-        top_r  = latest.nlargest(1, risk_col).iloc[0]
-        score  = int(top_r.get(risk_col, 0))
-        out    = (
-            _fmt_bn(float(top_r["outstanding"]))
-            if "outstanding" in top_r and not pd.isna(top_r.get("outstanding"))
-            else "N/A"
+    # ── REVENUE_FORECAST ──────────────────────────────────────────────────────
+    if intent == "revenue_forecast":
+        total_sales   = float(df["total_sales"].sum())   if "total_sales"   in df.columns else 0.0
+        total_payment = float(df["total_payment"].sum()) if "total_payment" in df.columns else 0.0
+
+        trend_str = ""
+        if "total_sales" in df.columns and "month" in df.columns:
+            monthly = df.groupby("month")["total_sales"].sum().sort_index()
+            tail3   = monthly.tail(3)
+            if len(tail3) >= 2:
+                trend_parts = [f"{str(m)[-7:]}: {_fmt_bn(float(v))}" for m, v in tail3.items()]
+                chg         = _pct_change(float(tail3.iloc[-1]), float(tail3.iloc[-2]))
+                trend_str   = f" Xu hướng: {' → '.join(trend_parts)} ({chg})."
+
+        answer = (
+            f"[Năm {display_year}] DS tích lũy: {_fmt_bn(total_sales)}, "
+            f"thu tiền: {_fmt_bn(total_payment)}, dư nợ: {_fmt_bn(total_out)}.{trend_str}"
         )
-        top_risk_str = f" KH rủi ro cao nhất: {_safe_name(top_r)} (điểm {score}/100, nợ {out})."
+        logger.info("[local_mart] revenue_forecast: sales=%s payment=%s", _fmt_bn(total_sales), _fmt_bn(total_payment))
+        return {
+            "answer":   answer,
+            "items": [
+                {"label": "DS tích lũy",    "value": _fmt_bn(total_sales)},
+                {"label": "Thu tiền",       "value": _fmt_bn(total_payment)},
+                {"label": "Dư nợ hiện tại", "value": _fmt_bn(total_out)},
+            ],
+            "has_action":          total_out > 0,
+            "suggested_questions": [
+                "Xu hướng thanh toán tháng gần nhất?",
+                "Khách hàng nào dư nợ lớn nhất?",
+                "Aging quá hạn hiện tại thế nào?",
+            ],
+            "source": "Local Risk Engine:revenue",
+        }
 
-    top_out_str = ""
-    if "outstanding" in latest.columns and n_kh > 0:
-        top_o = latest.nlargest(1, "outstanding").iloc[0]
-        top_out_str = f" Dư nợ lớn nhất: {_safe_name(top_o)} ({_fmt_bn(float(top_o['outstanding']))})."
+    # ── DEBT ──────────────────────────────────────────────────────────────────
+    if intent == "debt":
+        aging_str = ""
+        if "collection_gap" in latest.columns and n_kh > 0:
+            ov = latest[latest["collection_gap"] > 0]
+            if not ov.empty:
+                b90p  = int((ov["collection_gap"] > 90).sum())
+                ov_amt = float(ov["outstanding"].sum()) if "outstanding" in ov.columns else 0.0
+                aging_str = f" Nợ quá hạn >90d: {b90p} KH, {_fmt_bn(ov_amt)}."
 
+        answer = f"[Năm {display_year}] Tổng dư nợ: {_fmt_bn(total_out)}, {n_kh} KH.{aging_str}"
+        logger.info("[local_mart] debt: total_out=%s", _fmt_bn(total_out))
+        return {
+            "answer":   answer,
+            "items": [
+                {"label": "Tổng dư nợ",    "value": _fmt_bn(total_out)},
+                {"label": "Số khách hàng", "value": str(n_kh)},
+            ],
+            "has_action":          True,
+            "suggested_questions": [
+                "Aging quá hạn chi tiết?",
+                "Khách hàng nào quá hạn trên 90 ngày?",
+                "Cần thu hồi bao nhiêu trong tháng này?",
+            ],
+            "source": "Local Risk Engine:debt",
+        }
+
+    # ── ALERTS ────────────────────────────────────────────────────────────────
+    if intent == "alerts":
+        if alerts:
+            open_al = [a for a in alerts if a.get("status") != "resolved"]
+            if open_al:
+                al_summary = "; ".join(
+                    _safe_str(a.get("message") or a.get("title", ""), 60) for a in open_al[:3]
+                )
+                logger.info("[local_mart] alerts: open=%d", len(open_al))
+                return {
+                    "answer":   f"Có {len(open_al)} cảnh báo đang mở: {al_summary}",
+                    "items":    [
+                        {"label": f"Cảnh báo {i+1}", "value": _safe_str(a.get("message") or a.get("title", ""), 55)}
+                        for i, a in enumerate(open_al[:3])
+                    ],
+                    "has_action":          True,
+                    "suggested_questions": [
+                        "Cảnh báo nào nguy cấp nhất?",
+                        "Tạo task xử lý cảnh báo?",
+                        "Khách hàng nào liên quan đến cảnh báo?",
+                    ],
+                    "source": "Local Risk Engine:alerts",
+                }
+        logger.info("[local_mart] alerts: không có cảnh báo mở")
+        return {
+            "answer":              "Không có cảnh báo nào đang mở.",
+            "items":               [],
+            "has_action":          False,
+            "suggested_questions": _default_suggested(role),
+            "source":              "Local Risk Engine:alerts",
+        }
+
+    # ── TASKS ─────────────────────────────────────────────────────────────────
+    if intent == "tasks":
+        if tasks:
+            pending = [t for t in tasks if t.get("state") in ("todo", "in_progress")]
+            if pending:
+                task_summary = "; ".join(_safe_str(t.get("title", ""), 50) for t in pending[:3])
+                logger.info("[local_mart] tasks: pending=%d", len(pending))
+                return {
+                    "answer":   f"Có {len(pending)} việc chờ xử lý: {task_summary}",
+                    "items":    [
+                        {
+                            "label": _safe_str(t.get("title", ""), 40),
+                            "value": f"{t.get('priority', '')} | {t.get('state', '')}",
+                        }
+                        for t in pending[:5]
+                    ],
+                    "has_action":          True,
+                    "suggested_questions": [
+                        "Việc nào ưu tiên nhất?",
+                        "Cần tạo thêm task không?",
+                        "KH nào cần follow-up gấp?",
+                    ],
+                    "source": "Local Risk Engine:tasks",
+                }
+        logger.info("[local_mart] tasks: không có task pending")
+        return {
+            "answer":              "Không có việc đang chờ xử lý.",
+            "items":               [],
+            "has_action":          False,
+            "suggested_questions": _default_suggested(role),
+            "source":              "Local Risk Engine:tasks",
+        }
+
+    # ── RISK_CUSTOMER: dùng get_top_risk_customer() để đảm bảo determinism ──────
+    if intent == "risk_customer":
+        facts = get_top_risk_customer(latest)
+        if facts is None:
+            logger.warning("[local_mart] risk_customer: thiếu dữ liệu risk_score_100")
+            return {
+                "answer":              "Chưa đủ dữ liệu để xác định khách hàng rủi ro cao nhất. Vui lòng cập nhật mart.",
+                "items":               [],
+                "has_action":          False,
+                "suggested_questions": _default_suggested(role),
+                "source":              "Local Risk Engine:no_data",
+            }
+        result = _build_deterministic_risk_answer(facts, display_year)
+        # Thêm context tổng hợp vào items
+        result["items"] = [
+            {"label": "KH rủi ro cao nhất", "value": facts["customer_name"]},
+            {"label": "Điểm rủi ro",        "value": f"{facts['risk_score']}/100"},
+            {"label": "Dư nợ",              "value": facts["total_debt_fmt"]},
+            {"label": "KH nguy kịch (≥85)", "value": str(critical)},
+            {"label": "Tổng dư nợ",         "value": _fmt_bn(total_out)},
+        ]
+        result["source"] = "Local Risk Engine:risk"
+        logger.info(
+            "[local_mart] risk_customer deterministic: name=%s score=%d",
+            facts["customer_name"], facts["risk_score"],
+        )
+        return result
+
+    # ── GENERAL — tổng quan ngắn, KHÔNG bias sang top_risk ───────────────────
     answer = (
         f"[Năm {display_year}] Tổng công nợ: {_fmt_bn(total_out)}, {n_kh} KH — "
         f"rủi ro cao (≥70): {high_risk}, nguy kịch (≥85): {critical}."
-        f"{top_risk_str}{top_out_str}"
     )
 
-    logger.info("[local_mart] fallback answer: kh=%d high=%d critical=%d", n_kh, high_risk, critical)
+    logger.info("[local_mart] general fallback: kh=%d high=%d critical=%d", n_kh, high_risk, critical)
 
     return {
         "answer":              answer,
@@ -890,6 +1660,476 @@ def _fallback_answer(
         "suggested_questions": _default_suggested(role),
         "source":              "Local Risk Engine",
     }
+
+
+# ─── Analytical question detection ──────────────────────────────────────────
+# Chỉ gọi LLM khi câu hỏi cần diễn giải/phân tích/xu hướng/đề xuất.
+# Câu factual đơn giản → engine trả deterministic, không gọi Ollama.
+
+_ANALYTICAL_KW = frozenset({
+    "tại sao", "vì sao", "lý do", "nguyên nhân",
+    "phân tích", "analyze", "why", "reason", "cause",
+    "xu hướng", "trend",
+    "giải thích", "diễn giải", "explain",
+    "đề xuất chiến lược", "chiến lược thu hồi",
+    "dự báo chi tiết", "so sánh", "compare",
+})
+
+
+def _is_analytical_question(question: str) -> bool:
+    """True khi câu hỏi cần LLM giải thích/phân tích — không phải câu factual đơn giản."""
+    q = question.lower()
+    return any(kw in q for kw in _ANALYTICAL_KW)
+
+
+# ─── Engine: compute structured facts ────────────────────────────────────────
+
+def _engine_compute_facts(
+    intent: str,
+    df: pd.DataFrame,
+    latest: pd.DataFrame,
+    alerts: Optional[list],
+    tasks: Optional[list],
+    display_year: int,
+) -> dict:
+    """
+    Tính structured facts từ engine cho intent đã biết.
+    Source of truth — cùng data => cùng kết quả.
+    LLM KHÔNG được tự tính lại các số liệu này.
+    """
+    if intent == "risk_customer":
+        return {
+            "top_customer":     get_top_risk_customer(latest),
+            "risk_distribution": get_risk_distribution(latest),
+            "expected_loss":    get_expected_loss_summary(latest),
+        }
+    if intent == "low_risk":
+        return {"low_risk_customers": get_low_risk_customer(latest)}
+    if intent == "revenue_forecast":
+        return {"forecast": get_forecast_summary(df, latest)}
+    if intent == "debt":
+        return {"debt": get_debt_summary(latest)}
+    if intent == "alerts":
+        return {"alerts": get_alert_summary(alerts)}
+    if intent == "tasks":
+        return {"tasks": get_task_summary(tasks)}
+    if intent == "expected_loss":
+        exp  = get_expected_loss_summary(latest)
+        contribs: list[dict] = []
+        if "risk_probability" in latest.columns and "outstanding" in latest.columns:
+            el       = latest["risk_probability"].fillna(0) * latest["outstanding"].fillna(0)
+            total_el = float(el.sum())
+            for idx in el.nlargest(3).index:
+                row    = latest.loc[idx]
+                el_val = float(el[idx])
+                contribs.append({
+                    "name":               _safe_name(row),
+                    "expected_loss":      el_val,
+                    "expected_loss_fmt":  _fmt_bn(el_val),
+                    "pct_of_total":       round(el_val / total_el * 100, 1) if total_el > 0 else 0.0,
+                    "risk_score":         int(row.get("risk_score_100", 0)) if "risk_score_100" in row.index else 0,
+                })
+        return {"expected_loss": exp, "contributors": contribs}
+    # general
+    total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    return {
+        "n_customers":           len(latest),
+        "total_outstanding":     total_out,
+        "total_outstanding_fmt": _fmt_bn(total_out),
+        "risk_distribution":     get_risk_distribution(latest),
+        "expected_loss":         get_expected_loss_summary(latest),
+        "open_alerts":           get_alert_summary(alerts).get("open_count", 0),
+    }
+
+
+# ─── Engine: build deterministic answer from facts ───────────────────────────
+
+def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str) -> dict:
+    """
+    Tạo câu trả lời deterministic từ pre-computed facts.
+    Templates business-friendly: context + trend + confidence + gợi ý.
+    Không cần DataFrame, không cần LLM.
+    """
+    logger.info("[engine_answer] intent=%s facts_keys=%s", intent, list(facts.keys()))
+    # ── risk_customer ──────────────────────────────────────────────────────────
+    if intent == "risk_customer":
+        top = facts.get("top_customer")
+        if not top:
+            return {
+                "answer": "Chưa đủ dữ liệu để xác định khách hàng rủi ro cao nhất. Vui lòng cập nhật mart.",
+                "items": [], "has_action": False,
+                "suggested_questions": _default_suggested(role),
+                "source": "engine:risk",
+            }
+        dist  = facts.get("risk_distribution", {})
+        lines = [f"Khách hàng rủi ro cao nhất: {top['customer_name']}", "", "Chỉ số chính:"]
+        lines.append(f"- Điểm rủi ro: {top['risk_score']}/100")
+        lines.append(f"- Dư nợ: {top['total_debt_fmt']}")
+        lines.append(
+            f"- Quá hạn: {top['overdue_days']} ngày"
+            if top["overdue_days"] > 0 else "- Quá hạn: Chưa quá hạn"
+        )
+        if top.get("risk_probability", 0) > 0:
+            lines.append(f"- Xác suất vỡ nợ: {top['risk_probability'] * 100:.0f}%")
+        if top.get("reasons"):
+            lines += ["", "Tín hiệu rủi ro:"]
+            for r in top["reasons"]:
+                lines.append(f"- {r}")
+        action = top.get("action_suggestion", "")
+        if action:
+            lines += ["", f"Đề xuất hành động: {action}"]
+        items = [
+            {"label": "KH rủi ro cao nhất", "value": top["customer_name"]},
+            {"label": "Điểm rủi ro",        "value": f"{top['risk_score']}/100"},
+            {"label": "Dư nợ",              "value": top["total_debt_fmt"]},
+            {"label": "KH nguy kịch (≥85)", "value": str(dist.get("critical", 0))},
+            {"label": "Tổng KH rủi ro cao", "value": str(dist.get("critical", 0) + dist.get("high", 0))},
+        ]
+        if top["overdue_days"] > 0:
+            items.insert(3, {"label": "Quá hạn", "value": f"{top['overdue_days']} ngày"})
+        return {
+            "answer": "\n".join(lines), "items": items[:5], "has_action": True,
+            "suggested_questions": [
+                "Top 5 khách hàng rủi ro cao nhất là ai?",
+                "Lịch sử thanh toán của khách hàng này thế nào?",
+                "Gợi ý hành động thu hồi cụ thể cho khách hàng này?",
+            ],
+            "source": "engine:risk",
+        }
+
+    # ── low_risk ───────────────────────────────────────────────────────────────
+    if intent == "low_risk":
+        low = facts.get("low_risk_customers")
+        if not low or not low.get("top_low_risk"):
+            return {
+                "answer": "Chưa đủ dữ liệu để xác định khách hàng rủi ro thấp nhất.",
+                "items": [], "has_action": False,
+                "suggested_questions": _default_suggested(role),
+                "source": "engine:low_risk",
+            }
+        rows = low["top_low_risk"]
+        r1   = rows[0]
+        lines = [
+            f"Khách hàng rủi ro thấp nhất: {r1['customer_name']}",
+            "", "Chỉ số chính:",
+            f"- Điểm rủi ro: {r1['risk_score']}/100 (điểm càng thấp càng an toàn)",
+            f"- Dư nợ: {r1['total_debt_fmt']}",
+        ]
+        if len(rows) > 1:
+            lines += ["", f"Top {len(rows)} khách hàng an toàn nhất:"]
+            for i, r in enumerate(rows):
+                lines.append(f"- #{i+1} {r['customer_name']}: {r['risk_score']}/100  ·  {r['total_debt_fmt']}")
+        return {
+            "answer": "\n".join(lines),
+            "items": [
+                {"label": f"#{i+1} {r['customer_name']}", "value": f"Risk {r['risk_score']}/100"}
+                for i, r in enumerate(rows)
+            ],
+            "has_action": False,
+            "suggested_questions": [
+                "Khách hàng nào rủi ro cao nhất hiện tại?",
+                "Phân phối rủi ro toàn danh mục?",
+                "Tổng dư nợ và expected loss?",
+            ],
+            "source": "engine:low_risk",
+        }
+
+    # ── revenue_forecast ───────────────────────────────────────────────────────
+    if intent == "revenue_forecast":
+        f             = facts.get("forecast", {})
+        trend         = f.get("trend", {})
+        payment_trend = f.get("payment_trend", {})
+        confidence    = f.get("confidence", "Trung bình")
+        payment_rate  = f.get("payment_rate_pct", 0.0)
+        direction     = f.get("trend_direction", "stable")
+
+        lines = [
+            f"Doanh thu tích lũy năm {display_year}: {f.get('total_sales_fmt', 'N/A')}",
+            f"Thu tiền đã thu: {f.get('total_payment_fmt', 'N/A')}  ·  Dư nợ còn lại: {f.get('total_outstanding_fmt', 'N/A')}",
+            "", "Tóm tắt:",
+        ]
+        chg = trend.get("change", "")
+        if chg:
+            d_word = "Tăng" if "↑" in chg else "Giảm"
+            lines.append(f"- {d_word} {chg.replace('↑','').replace('↓','')} doanh số so với kỳ trước")
+        pchg = payment_trend.get("change", "")
+        if pchg:
+            p_dir = "tăng" if "↑" in pchg else "giảm"
+            lines.append(f"- Thu tiền {p_dir} {pchg.replace('↑','').replace('↓','')} so với kỳ trước")
+        lines.append(f"- Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%")
+
+        lines += ["", f"Độ tin cậy: {confidence}", "", "Gợi ý:"]
+        if f.get("total_outstanding", 0) > 0:
+            lines.append(f"- Theo dõi các khoản phải thu còn lại ({f.get('total_outstanding_fmt','N/A')}) cuối kỳ.")
+        if payment_rate < 70:
+            lines.append(f"- Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi công nợ.")
+        if direction == "down":
+            lines.append("- Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
+        if lines[-1] == "Gợi ý:":
+            lines.append("- Duy trì theo dõi xu hướng thu tiền để dự báo chính xác hơn.")
+
+        _answer_text = "\n".join(lines)
+        logger.info(
+            "[engine_answer] template=revenue_forecast confidence=%s answer_preview=%r",
+            confidence, _answer_text[:120],
+        )
+        return {
+            "answer": _answer_text,
+            "items": [
+                {"label": "DS tích lũy",    "value": f.get("total_sales_fmt", "N/A")},
+                {"label": "Thu tiền",       "value": f.get("total_payment_fmt", "N/A")},
+                {"label": "Dư nợ hiện tại", "value": f.get("total_outstanding_fmt", "N/A")},
+                {"label": "Tỷ lệ thu tiền", "value": f"{payment_rate:.1f}%"},
+                {"label": "Độ tin cậy",     "value": confidence},
+            ],
+            "has_action": f.get("total_outstanding", 0) > 0,
+            "suggested_questions": [
+                "Xu hướng thanh toán tháng gần nhất?",
+                "Khách hàng nào dư nợ lớn nhất?",
+                "Aging quá hạn hiện tại thế nào?",
+            ],
+            "source": "engine:forecast",
+        }
+
+    # ── debt ───────────────────────────────────────────────────────────────────
+    if intent == "debt":
+        d         = facts.get("debt", {})
+        aging     = d.get("aging", {})
+        gt90      = aging.get("gt_90", 0)
+        ov_amt    = aging.get("overdue_amount", 0.0)
+        ov_pct    = d.get("overdue_pct", 0.0)
+        biggest   = d.get("biggest_bucket", "")
+        biggest_n = d.get("biggest_bucket_n", 0)
+
+        lines = [
+            f"Tổng dư nợ: {d.get('total_outstanding_fmt', 'N/A')}  ({d.get('n_customers', 0)} khách hàng)",
+        ]
+        if ov_amt > 0:
+            lines.append(f"Nợ quá hạn: {_fmt_bn(ov_amt)}  ({ov_pct:.1f}% tổng dư nợ)")
+        if aging:
+            lines += ["", "Phân nhóm quá hạn:"]
+            lines.append(f"- ≤30 ngày:   {aging.get('le_30', 0)} KH")
+            lines.append(f"- 31–60 ngày: {aging.get('31_60', 0)} KH")
+            lines.append(f"- 61–90 ngày: {aging.get('61_90', 0)} KH")
+            lines.append(f"- >90 ngày:   {gt90} KH  ← ưu tiên thu hồi ngay")
+        if gt90 > 0:
+            lines += ["", f"Cảnh báo: {gt90} khách hàng quá hạn trên 90 ngày — nguy cơ khó thu hồi."]
+        elif biggest and biggest_n > 0:
+            lines += ["", f"Lưu ý: Nhóm {biggest} chiếm nhiều KH nhất ({biggest_n} KH)."]
+        lines += ["", "Gợi ý: Xử lý nhóm >90 ngày trước, tiếp theo là 61–90 ngày."]
+        return {
+            "answer": "\n".join(lines),
+            "items": [
+                {"label": "Tổng dư nợ",    "value": d.get("total_outstanding_fmt", "N/A")},
+                {"label": "Số khách hàng", "value": str(d.get("n_customers", 0))},
+                {"label": "Tỷ lệ quá hạn", "value": f"{ov_pct:.1f}%"},
+                {"label": ">90 ngày",      "value": f"{gt90} KH"},
+                {"label": "61–90 ngày",    "value": f"{aging.get('61_90', 0)} KH"},
+            ],
+            "has_action": True,
+            "suggested_questions": [
+                "Aging quá hạn chi tiết?",
+                "Khách hàng nào quá hạn trên 90 ngày?",
+                "Cần thu hồi bao nhiêu trong tháng này?",
+            ],
+            "source": "engine:debt",
+        }
+
+    # ── alerts ─────────────────────────────────────────────────────────────────
+    if intent == "alerts":
+        a      = facts.get("alerts", {})
+        n_open = a.get("open_count", 0)
+        if n_open == 0:
+            return {
+                "answer": "Không có cảnh báo nào đang mở. Hệ thống hoạt động bình thường.",
+                "items": [], "has_action": False,
+                "suggested_questions": _default_suggested(role),
+                "source": "engine:alerts",
+            }
+        al_list      = a.get("alerts", [])
+        has_critical = a.get("has_critical", False)
+        critical_note = " (có cảnh báo nguy cấp)" if has_critical else ""
+        lines = [f"Tình trạng cảnh báo: {n_open} đang mở{critical_note}", "", "Cảnh báo ưu tiên:"]
+        for al in al_list[:3]:
+            sev = al.get("severity", "")
+            sev_str = f" [{sev}]" if sev and sev.lower() not in ("", "none", "nan") else ""
+            lines.append(f"- {al['title']}{sev_str}")
+        lines += ["", "Hành động đề xuất: Xem xét và xử lý các cảnh báo khẩn cấp trước khi kết thúc ngày."]
+        items = [
+            {"label": f"Cảnh báo {i+1}", "value": al["title"]}
+            for i, al in enumerate(al_list[:3])
+        ]
+        items.append({"label": "Tổng đang mở", "value": str(n_open)})
+        return {
+            "answer": "\n".join(lines), "items": items[:5], "has_action": True,
+            "suggested_questions": [
+                "Cảnh báo nào nguy cấp nhất?",
+                "Tạo task xử lý cảnh báo?",
+                "Khách hàng nào liên quan đến cảnh báo?",
+            ],
+            "source": "engine:alerts",
+        }
+
+    # ── tasks ──────────────────────────────────────────────────────────────────
+    if intent == "tasks":
+        t         = facts.get("tasks", {})
+        n_pending = t.get("pending_count", 0)
+        if n_pending == 0:
+            return {
+                "answer": "Không có việc đang chờ xử lý.",
+                "items": [], "has_action": False,
+                "suggested_questions": _default_suggested(role),
+                "source": "engine:tasks",
+            }
+        task_list = t.get("tasks", [])
+        lines = [f"Việc đang chờ xử lý: {n_pending} nhiệm vụ", "", "Danh sách ưu tiên:"]
+        for task in task_list[:5]:
+            priority = task.get("priority", "")
+            state    = task.get("state", "")
+            prio_str = f" [{priority}]" if priority else ""
+            lines.append(f"- {task['title']}{prio_str}  ({state})")
+        lines += ["", "Gợi ý: Xử lý các việc ưu tiên Cao trước, đặc biệt các KH quá hạn."]
+        return {
+            "answer": "\n".join(lines),
+            "items": [
+                {"label": task["title"][:40], "value": f"{task['priority']} | {task['state']}"}
+                for task in task_list[:5]
+            ],
+            "has_action": True,
+            "suggested_questions": [
+                "Việc nào ưu tiên nhất?",
+                "Cần tạo thêm task không?",
+                "KH nào cần follow-up gấp?",
+            ],
+            "source": "engine:tasks",
+        }
+
+    # ── expected_loss ──────────────────────────────────────────────────────────
+    if intent == "expected_loss":
+        exp      = facts.get("expected_loss", {})
+        contribs = facts.get("contributors", [])
+        total_el = exp.get("expected_loss", 0.0)
+
+        lines = [
+            f"Tổng tổn thất kỳ vọng (Expected Loss): {exp.get('expected_loss_fmt', 'N/A')}",
+            f"Khách hàng nguy kịch (≥85 điểm): {exp.get('critical_count', 0)}  ·  Rủi ro cao (≥70): {exp.get('high_risk_count', 0)}",
+        ]
+        if contribs:
+            lines += ["", "Đóng góp lớn nhất:"]
+            for i, c in enumerate(contribs[:3]):
+                pct = c.get("pct_of_total", 0.0)
+                lines.append(f"{i+1}. {c['name']}: {c['expected_loss_fmt']}  ({pct:.1f}% tổng)")
+            top3_pct = sum(c.get("pct_of_total", 0.0) for c in contribs[:3])
+            if top3_pct > 60:
+                lines += ["", f"Rủi ro tập trung: Top 3 KH chiếm {top3_pct:.0f}% tổng expected loss — mức độ tập trung cao."]
+            elif top3_pct > 40:
+                lines += ["", f"Rủi ro tập trung: Top 3 KH chiếm {top3_pct:.0f}% tổng expected loss — mức trung bình."]
+        lines += ["", "Gợi ý: Ưu tiên lập kế hoạch thu hồi cho các khách hàng đóng góp lớn nhất."]
+
+        items: list[dict] = [{"label": "Expected Loss", "value": exp.get("expected_loss_fmt", "N/A")}]
+        for c in contribs[:3]:
+            items.append({"label": c["name"], "value": c["expected_loss_fmt"]})
+        if exp.get("critical_count", 0) > 0:
+            items.append({"label": "KH nguy kịch (≥85)", "value": str(exp.get("critical_count", 0))})
+        return {
+            "answer": "\n".join(lines), "items": items[:5], "has_action": total_el > 0,
+            "suggested_questions": [
+                "Khách hàng nào rủi ro cao nhất?",
+                "Phân phối rủi ro toàn danh mục?",
+                "Gợi ý hành động thu hồi cho top risk?",
+            ],
+            "source": "engine:expected_loss",
+        }
+
+    # ── general ────────────────────────────────────────────────────────────────
+    dist     = facts.get("risk_distribution", {})
+    exp_loss = facts.get("expected_loss", {})
+    n_high   = dist.get("high", 0) + dist.get("critical", 0)
+    lines    = [
+        f"Tổng quan danh mục năm {display_year}:",
+        f"- Tổng dư nợ: {facts.get('total_outstanding_fmt', 'N/A')}  ({facts.get('n_customers', 0)} khách hàng)",
+        f"- KH rủi ro cao (≥70 điểm): {n_high}",
+        f"- KH nguy kịch (≥85 điểm): {dist.get('critical', 0)}",
+        f"- Expected loss: {exp_loss.get('expected_loss_fmt', 'N/A')}",
+    ]
+    if facts.get("open_alerts", 0) > 0:
+        lines.append(f"- Cảnh báo đang mở: {facts['open_alerts']}")
+    return {
+        "answer": "\n".join(lines),
+        "items": [
+            {"label": "Tổng dư nợ chưa thu",  "value": facts.get("total_outstanding_fmt", "N/A")},
+            {"label": "Số khách hàng",         "value": str(facts.get("n_customers", 0))},
+            {"label": "KH rủi ro cao (≥70)",   "value": str(n_high)},
+            {"label": "KH nguy kịch (≥85)",    "value": str(dist.get("critical", 0))},
+            {"label": "Expected loss",          "value": exp_loss.get("expected_loss_fmt", "N/A")},
+        ],
+        "has_action": n_high > 0,
+        "suggested_questions": _default_suggested(role),
+        "source": "engine:general",
+    }
+
+
+# ─── LLM context builder from pre-computed facts ─────────────────────────────
+
+def _build_facts_context_for_llm(intent: str, facts: dict, display_year: int) -> str:
+    """
+    Build compact context string từ pre-computed facts để inject vào LLM.
+    LLM CHỈ được diễn giải — không tự tính lại từ số liệu mới.
+    """
+    if intent == "risk_customer":
+        top = facts.get("top_customer")
+        if top:
+            return build_risk_explanation_context(top, display_year)
+        return f"[Năm {display_year}] Không đủ dữ liệu risk score."
+
+    if intent == "low_risk":
+        low = facts.get("low_risk_customers")
+        if not low or not low.get("top_low_risk"):
+            return f"[Năm {display_year}] Không đủ dữ liệu."
+        rows = low["top_low_risk"]
+        lines = [f"[FACTS — KH rủi ro thấp nhất, năm {display_year}]"]
+        for i, r in enumerate(rows[:5]):
+            lines.append(f"  {i+1}. {r['customer_name']}: {r['risk_score']}/100 | Nợ:{r['total_debt_fmt']}")
+        lines.append("\nYÊU CẦU: Giải thích ngắn gọn tại sao các KH này có rủi ro thấp.")
+        return "\n".join(lines)
+
+    if intent == "revenue_forecast":
+        f = facts.get("forecast", {})
+        trend = f.get("trend", {})
+        return (
+            f"[Doanh thu {display_year}] DS: {f.get('total_sales_fmt', 'N/A')} | "
+            f"Thu: {f.get('total_payment_fmt', 'N/A')} | Nợ: {f.get('total_outstanding_fmt', 'N/A')} | "
+            f"Xu hướng: {trend.get('change', 'N/A')}"
+        )
+
+    if intent == "debt":
+        d     = facts.get("debt", {})
+        aging = d.get("aging", {})
+        return (
+            f"[Công nợ {display_year}] Tổng: {d.get('total_outstanding_fmt', 'N/A')} | "
+            f"KH: {d.get('n_customers', 0)} | "
+            f"≤30d:{aging.get('le_30',0)} 31-60d:{aging.get('31_60',0)} "
+            f"61-90d:{aging.get('61_90',0)} >90d:{aging.get('gt_90',0)}"
+        )
+
+    if intent == "alerts":
+        a  = facts.get("alerts", {})
+        al = "\n".join(f"  - {al['title']}" for al in a.get("alerts", []))
+        return f"[Cảnh báo] Đang mở: {a.get('open_count', 0)}\n{al}"
+
+    if intent == "tasks":
+        t  = facts.get("tasks", {})
+        tl = "\n".join(f"  - {task['title']} [{task['priority']}]" for task in t.get("tasks", []))
+        return f"[Tasks] Đang chờ: {t.get('pending_count', 0)}\n{tl}"
+
+    # general
+    dist     = facts.get("risk_distribution", {})
+    exp_loss = facts.get("expected_loss", {})
+    return (
+        f"[Tóm tắt {display_year}] "
+        f"Nợ: {facts.get('total_outstanding_fmt', 'N/A')} | KH: {facts.get('n_customers', 0)} | "
+        f"Nguy kịch: {dist.get('critical', 0)} | Expected loss: {exp_loss.get('expected_loss_fmt', 'N/A')}"
+    )
 
 
 # ─── Public entry point ───────────────────────────────────────────────────────
@@ -907,57 +2147,121 @@ def ask_copilot_llm(
     """
     Entry point duy nhất cho /copilot/ask-v2.
 
-    Flow:
-      build_financial_context() → _compact_context() → LLM backend → parse → return
+    Architecture: Deterministic engine first, optional LLM explanation second.
 
-    Args:
-        df:        Full mart DataFrame (all history months).
-        latest:    Latest per-customer snapshot (risk_score_100, outstanding, action_suggestion…).
-        companies: [{company_id, ...}] — multi-company cho SuperAdmin.
+    Flow:
+      1. detect_intent()
+      2. _engine_compute_facts()       → structured facts (source of truth)
+      3. _engine_build_answer()        → deterministic answer (always available)
+      4. _is_analytical_question()     → decide if LLM needed
+      5. (optional) LLM backend        → explanation/analysis only
+      6. Merge: engine items + LLM answer (or engine answer)
 
     Returns:
-        {answer, items, has_action, suggested_questions, source}
+        {intent, facts, answer, items, has_action, suggested_questions,
+         source ("engine" | "engine+llm"), llm_used (bool)}
     """
-    context = build_financial_context(df, latest, role, display_year, alerts, tasks, companies)
+    import time
+    t0 = time.time()
+
     n_co    = len(companies) if companies else 1
+    q_lower = question.lower()
+
+    # ── 1. Intent detection ──────────────────────────────────────────────────
+    intent = "low_risk" if _is_low_risk_intent(q_lower) else detect_intent(question)
 
     logger.info(
-        "[copilot] mode=%s role=%s companies=%d context_len=%d question=%r",
-        COPILOT_MODE, role, n_co, len(context), question[:80],
+        "[copilot] mode=%s role=%s companies=%d intent=%s question=%r",
+        COPILOT_MODE, role, n_co, intent, question[:80],
+    )
+    print(
+        f"[copilot_start] intent={intent} mode={COPILOT_MODE} role={role} q={question[:80]!r}",
+        flush=True,
     )
 
-    # LOW_RISK: bypass LLM hoàn toàn — dùng nsmallest() trực tiếp trên DataFrame.
-    # Ollama nhận "Thấp <40: 223 KH" từ context và trả aggregate sai,
-    # trong khi rule-based trả tên cụ thể từ nsmallest().
-    if _is_low_risk_intent(question.lower()):
-        logger.info("[copilot] LOW_RISK intent detected — bypass LLM, dùng rule-based nsmallest()")
-        result = _fallback_answer(question, df, latest, role, display_year)
-        if not result.get("suggested_questions"):
-            result["suggested_questions"] = _default_suggested(role)
-        return result
+    # ── 2. Engine: compute structured facts (always, source of truth) ────────
+    facts = _engine_compute_facts(intent, df, latest, alerts, tasks, display_year)
 
+    # ── 3. Engine: build deterministic answer ────────────────────────────────
+    det = _engine_build_answer(intent, facts, display_year, role)
+    det.update({"facts": facts, "llm_used": False, "intent": intent})
+
+    # ── 4. Decide if LLM needed ──────────────────────────────────────────────
+    # LLM chỉ gọi khi: câu phân tích/giải thích + intent "general" + mode khả dụng
+    needs_llm = (
+        (_is_analytical_question(question) or intent == "general")
+        and COPILOT_MODE in ("ollama", "openai", "claude", "local")
+    )
+
+    if not needs_llm:
+        elapsed_ms = round((time.time() - t0) * 1000)
+        logger.info(
+            "[copilot] intent=%s selected_engine=%s llm_used=False total_duration_ms=%d",
+            intent, det.get("source", "engine"), elapsed_ms,
+        )
+        print(
+            f"[copilot_done] intent={intent} engine={det.get('source')} "
+            f"llm_used=False duration_ms={elapsed_ms}",
+            flush=True,
+        )
+        if not det.get("suggested_questions"):
+            det["suggested_questions"] = _default_suggested(role)
+        return det
+
+    # ── 5. LLM: explain/analyze using pre-computed facts as context ──────────
+    ctx          = _build_facts_context_for_llm(intent, facts, display_year)
+    sys_override = _EXPLANATION_SYSTEM_PROMPT if intent == "risk_customer" else None
+
+    llm_ok = False
+    llm_r: dict = {}
     try:
         if COPILOT_MODE == "ollama":
-            result = _ask_ollama(question, context, role)
+            llm_r = _ask_ollama(question, ctx, role, intent=intent)
         elif COPILOT_MODE == "openai":
-            result = _ask_openai(question, context, role)
+            llm_r = _ask_openai(question, ctx, role, system_prompt_override=sys_override)
         elif COPILOT_MODE == "claude":
-            result = _ask_claude(question, context, role)
+            llm_r = _ask_claude(question, ctx, role, system_prompt_override=sys_override)
         elif COPILOT_MODE == "local":
-            result = _ask_local(question, context, role)
+            llm_r = _ask_local(question, ctx, role)
         else:
-            raise ValueError(
-                f"COPILOT_MODE không hợp lệ: '{COPILOT_MODE}'. "
-                "Dùng: ollama | openai | claude | local"
-            )
-
-        logger.info("[copilot] success source=%s answer_len=%d", result.get("source"), len(result.get("answer", "")))
-
+            raise ValueError(f"COPILOT_MODE không hợp lệ: '{COPILOT_MODE}'")
+        llm_ok = True
     except Exception as exc:
-        logger.error("[copilot] LLM failed (%s: %s) → Local Risk Engine", type(exc).__name__, exc)
-        result = _fallback_answer(question, df, latest, role, display_year)
+        logger.error("[copilot] LLM failed (%s: %s) → engine fallback", type(exc).__name__, exc)
 
-    if not result.get("suggested_questions"):
-        result["suggested_questions"] = _default_suggested(role)
+    elapsed_ms = round((time.time() - t0) * 1000)
 
-    return result
+    # ── 6. Merge: engine facts/items + LLM answer (if available) ────────────
+    if llm_ok:
+        # Engine is source of truth for structured data — LLM only contributes the answer text
+        llm_r["facts"]      = facts
+        llm_r["items"]      = det["items"]        # always engine items, never LLM-chosen
+        llm_r["has_action"] = det.get("has_action", llm_r.get("has_action", False))
+        llm_r["llm_used"]   = True
+        llm_r["intent"]     = intent
+        llm_r["source"]     = "engine+llm"
+        if not llm_r.get("suggested_questions"):
+            llm_r["suggested_questions"] = _default_suggested(role)
+        logger.info(
+            "[copilot] intent=%s selected_engine=engine+llm llm_used=True total_duration_ms=%d answer_len=%d",
+            intent, elapsed_ms, len(llm_r.get("answer", "")),
+        )
+        print(
+            f"[copilot_done] intent={intent} engine=engine+llm llm_used=True duration_ms={elapsed_ms}",
+            flush=True,
+        )
+        return llm_r
+    else:
+        det["answer"] = "Dựa trên dữ liệu hệ thống. " + det.get("answer", "")
+        if not det.get("suggested_questions"):
+            det["suggested_questions"] = _default_suggested(role)
+        logger.info(
+            "[copilot] intent=%s selected_engine=%s llm_used=False(LLM_fail) total_duration_ms=%d",
+            intent, det.get("source", "engine"), elapsed_ms,
+        )
+        print(
+            f"[copilot_done] intent={intent} engine={det.get('source')} "
+            f"llm_used=False(fail) duration_ms={elapsed_ms}",
+            flush=True,
+        )
+        return det

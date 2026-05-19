@@ -71,7 +71,12 @@ function normalizeCopilotResponse(payload: Record<string, unknown>): CopilotResp
     items,
     has_action:          Boolean(payload.has_action),
     suggested_questions,
-    source:              payload.source != null ? String(payload.source) : undefined,
+    source:              payload.source   != null ? String(payload.source)  : undefined,
+    intent:              payload.intent   != null ? String(payload.intent)  as import("../types/dashboard").CopilotIntent : undefined,
+    facts:               payload.facts    != null && typeof payload.facts === "object"
+                           ? (payload.facts as Record<string, unknown>)
+                           : undefined,
+    llm_used:            payload.llm_used != null ? Boolean(payload.llm_used) : undefined,
   }
 }
 

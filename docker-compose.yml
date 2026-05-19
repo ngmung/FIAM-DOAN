@@ -5,9 +5,13 @@ services:
     environment:
       MYSQL_DATABASE: fiam_db
       MYSQL_ROOT_PASSWORD: Root@12345
+      # Đặt true để seed 3 tenant demo (PB2025/MK2025/SP2025) khi DB khởi tạo lần đầu.
+      # Mặc định false — tenant demo sẽ không tự xuất hiện lại sau rebuild.
+      FIAM_SEED_DEMO_TENANTS: "false"
     volumes:
       - fiam_mysql_data:/var/lib/mysql
       - ./sql/fiam_schema_FULL.sql:/docker-entrypoint-initdb.d/01_fiam_schema.sql:ro
+      - ./sql/02_seed_demo.sh:/docker-entrypoint-initdb.d/02_seed_demo.sh:ro
     ports:
       - "3307:3306"
     healthcheck:

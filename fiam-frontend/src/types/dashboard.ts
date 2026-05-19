@@ -527,6 +527,16 @@ export type CopilotItem = {
   value: string
 }
 
+export type CopilotIntent =
+  | "revenue_forecast"
+  | "risk_customer"
+  | "debt"
+  | "alerts"
+  | "tasks"
+  | "general"
+  | "low_risk"
+  | "expected_loss"
+
 export type CopilotResponse = {
   answer: string
   items: CopilotItem[]
@@ -534,8 +544,14 @@ export type CopilotResponse = {
   has_action?: boolean
   /** Follow-up suggestions returned by v2 LLM endpoint */
   suggested_questions?: string[]
-  /** Which backend answered: "claude:model-id" | "local" | "fallback:*" */
+  /** Which backend answered: "engine" | "engine+llm" | "engine:risk" | … */
   source?: string
+  /** Detected intent — drives which UI blocks are rendered */
+  intent?: CopilotIntent
+  /** Structured facts computed by deterministic engine — source of truth */
+  facts?: Record<string, unknown>
+  /** True when LLM was invoked for explanation; false when engine-only */
+  llm_used?: boolean
 }
 
 // ═══════════ Lịch nhắc việc (GET /dashboard/reminder-calendar) ═══════════

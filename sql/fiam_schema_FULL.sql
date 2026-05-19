@@ -67,14 +67,16 @@ CREATE TABLE IF NOT EXISTS companies (
     industry         VARCHAR(100),
     customers        INT DEFAULT 0,
     status           ENUM('pending','active','inactive','rejected') DEFAULT 'pending',
+    company_type     ENUM('owner','client') NOT NULL DEFAULT 'client',
     owner_user_id    INT NULL,
     rejected_reason  TEXT NULL,
     approved_by      VARCHAR(50) NULL,
     approved_at      TIMESTAMP NULL,
     created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    
+
     INDEX idx_status (status),
-    INDEX idx_owner (owner_user_id)
+    INDEX idx_owner (owner_user_id),
+    INDEX idx_company_type (company_type)
 );
 
 
@@ -135,34 +137,9 @@ CREATE TABLE IF NOT EXISTS login_sessions (
 INSERT IGNORE INTO users (username, password, full_name, email, role, initials, status) VALUES
 ('superadmin', 'Super@123', 'Super Administrator', 'superadmin@fiam.vn', 'SuperAdmin', 'SA', 'active');
 
--- ── 2. 3 công ty demo ──
-INSERT IGNORE INTO companies (id, name, tax, city, industry, customers, status) VALUES
-('PB2025', 'CÔNG TY TNHH VẬT LIỆU XÂY DỰNG PHƯƠNG BẮC', '2301165009', 'Bắc Ninh',  'Vật liệu xây dựng', 203, 'active'),
-('MK2025', 'CÔNG TY TNHH MINH KHUÊ',                     '0101234567', 'Hà Nội',    'Thương mại',        150, 'active'),
-('SP2025', 'CÔNG TY TNHH SV PAN',                         '0309876543', 'TP.HCM',   'Sản xuất',          180, 'active');
-
--- ── 3. Admin + Kế toán + Quản lý cho 3 công ty ──
-INSERT IGNORE INTO users (username, password, full_name, email, role, initials, status) VALUES
--- Phương Bắc
-('admin_pb',  'Admin@123', 'Nguyễn Văn Admin PB',   'admin_pb@fiam.vn',  'CompanyAdmin', 'AP', 'active'),
-('ketoan_pb', 'Kt@123456', 'Trần Thị Kế Toán PB',   'ketoan_pb@fiam.vn', 'Accountant',   'KP', 'active'),
-('quanly_pb', 'Ql@123456', 'Lê Văn Quản Lý PB',     'quanly_pb@fiam.vn', 'Manager',      'QP', 'active'),
--- Minh Khuê
-('admin_mk',  'Admin@123', 'Nguyễn Văn Admin MK',   'admin_mk@fiam.vn',  'CompanyAdmin', 'AM', 'active'),
-('ketoan_mk', 'Kt@123456', 'Trần Thị Kế Toán MK',   'ketoan_mk@fiam.vn', 'Accountant',   'KM', 'active'),
-('quanly_mk', 'Ql@123456', 'Lê Văn Quản Lý MK',     'quanly_mk@fiam.vn', 'Manager',      'QM', 'active'),
--- SV Pan
-('admin_sp',  'Admin@123', 'Nguyễn Văn Admin SP',   'admin_sp@fiam.vn',  'CompanyAdmin', 'AS', 'active'),
-('ketoan_sp', 'Kt@123456', 'Trần Thị Kế Toán SP',   'ketoan_sp@fiam.vn', 'Accountant',   'KS', 'active'),
-('quanly_sp', 'Ql@123456', 'Lê Văn Quản Lý SP',     'quanly_sp@fiam.vn', 'Manager',      'QS', 'active');
-
--- ── 4. Gán user vào công ty ──
-INSERT IGNORE INTO user_companies (user_id, company_id)
-SELECT u.id, 'PB2025' FROM users u WHERE u.username IN ('admin_pb', 'ketoan_pb', 'quanly_pb');
-INSERT IGNORE INTO user_companies (user_id, company_id)
-SELECT u.id, 'MK2025' FROM users u WHERE u.username IN ('admin_mk', 'ketoan_mk', 'quanly_mk');
-INSERT IGNORE INTO user_companies (user_id, company_id)
-SELECT u.id, 'SP2025' FROM users u WHERE u.username IN ('admin_sp', 'ketoan_sp', 'quanly_sp');
+-- ── 2-4. Demo tenants (PB2025, MK2025, SP2025) ──
+-- Đã chuyển sang sql/02_seed_demo.sh.
+-- Chỉ seed khi FIAM_SEED_DEMO_TENANTS=true trong docker-compose db.environment.
 
 
 -- ═══════════════════════════════════════════════════════════════

@@ -4688,7 +4688,7 @@ def copilot_ask():
     # ════════════════════════════════════════════════════════════════════════
     if _q("dự báo", "tháng tới", "30 ngày", "tương lai",
           "revenue forecast", "dự kiến thu", "kỳ tới",
-          "tháng sau", "tuần tới"):
+          "tháng sau", "tuần tới", "doanh thu tháng"):
         # Ưu tiên total_sales (doanh thu thực); fallback sang total_payment
         if "total_sales" in df.columns:
             monthly_revenue = df.groupby("month")["total_sales"].sum().sort_index()
@@ -4702,28 +4702,49 @@ def copilot_ask():
         if len(monthly_revenue) >= 2:
             recent_n = min(3, len(monthly_revenue))
             avg = float(monthly_revenue.tail(recent_n).mean())
+            prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
+            delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
+            trend_str = f"+{delta_pct:.1f}%" if delta_pct > 0 else f"{delta_pct:.1f}%"
+            trend_word = "Tăng" if delta_pct > 0 else ("Giảm" if delta_pct < 0 else "Ổn định")
             if recent_n >= 3:
                 std = float(monthly_revenue.tail(3).std())
                 cv = std / avg if avg > 0 else 0
-                confidence = max(60, min(95, 95 - cv * 70))
+                conf_pct = max(60, min(95, 95 - cv * 70))
+                confidence_str = "Cao" if conf_pct >= 85 else ("Trung bình" if conf_pct >= 70 else "Thấp")
             else:
-                confidence = 70.0
-            prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
-            delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
-            trend_str = f"+{delta_pct}%" if delta_pct > 0 else f"{delta_pct}%"
-            items = [
-                {"label": "Dự báo doanh thu tháng tới", "value": _fmt_billion(avg)},
-                {"label": "Tăng/giảm so với kỳ trước", "value": trend_str},
-                {"label": "Số tháng phân tích", "value": f"{recent_n} tháng"},
-                {"label": "Độ tin cậy", "value": f"{confidence:.0f}%"},
+                conf_pct = 70.0
+                confidence_str = "Trung bình"
+            # payment rate
+            total_sales_all  = float(df["total_sales"].sum())  if "total_sales"  in df.columns else 0.0
+            total_payment_all = float(df["total_payment"].sum()) if "total_payment" in df.columns else 0.0
+            payment_rate = (total_payment_all / total_sales_all * 100) if total_sales_all > 0 else 0.0
+            # build rich template matching engine output
+            answer_lines = [
+                f"📈 Dự báo doanh thu tháng tới: ~{_fmt_billion(avg)}",
+                "",
+                "Tóm tắt:",
+                f"- {revenue_label.capitalize()} trung bình {recent_n} tháng gần nhất: ~{_fmt_billion(avg)}",
+                f"- {trend_word} {trend_str} so với kỳ trước",
+                f"- Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%",
+                "",
+                f"Độ tin cậy: {confidence_str}",
+                "",
+                "Gợi ý:",
             ]
-            answer = (
-                ctx_prefix
-                + f"📈 Dự báo doanh thu 30 ngày tới: ~{_fmt_billion(avg)}\n\n"
-                f"Nguồn dữ liệu: {revenue_label} ({recent_n} tháng gần nhất)\n"
-                f"So kỳ trước: {trend_str} | Độ tin cậy: {confidence:.0f}%"
-            )
-            return _ok(answer, items)
+            if payment_rate < 70:
+                answer_lines.append(f"- Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi công nợ.")
+            if delta_pct < -5:
+                answer_lines.append("- Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
+            if len(answer_lines) == 0 or answer_lines[-1] == "Gợi ý:":
+                answer_lines.append("- Duy trì theo dõi xu hướng thu tiền để dự báo chính xác hơn.")
+            items = [
+                {"label": "Dự báo tháng tới",         "value": _fmt_billion(avg)},
+                {"label": "So kỳ trước",               "value": trend_str},
+                {"label": f"Số tháng phân tích",       "value": f"{recent_n} tháng"},
+                {"label": "Tỷ lệ thu tiền",            "value": f"{payment_rate:.1f}%"},
+                {"label": "Độ tin cậy",                "value": confidence_str},
+            ]
+            return _ok(ctx_prefix + "\n".join(answer_lines), items)
         else:
             return _ok(ctx_prefix + "Chưa đủ dữ liệu nhiều tháng để dự báo doanh thu.", [])
 
