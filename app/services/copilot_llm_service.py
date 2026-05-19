@@ -260,19 +260,37 @@ def get_forecast_summary(df: pd.DataFrame, latest: pd.DataFrame) -> dict:
     else:
         confidence = "Thấp"
 
+    # Predicted next-month value = average of last min(3, n) months
+    predicted_next_month = 0.0
+    predicted_next_month_fmt = "N/A"
+    prediction_basis = ""
+    last_month_label = ""
+    if "total_sales" in df.columns and "month" in df.columns:
+        monthly_all = df.groupby("month")["total_sales"].sum().sort_index()
+        recent_n = min(3, len(monthly_all))
+        if recent_n >= 2:
+            predicted_next_month = float(monthly_all.tail(recent_n).mean())
+            predicted_next_month_fmt = _fmt_bn(predicted_next_month)
+            last_month_label = str(monthly_all.index[-1])
+            prediction_basis = f"Trung bình doanh thu {recent_n} tháng gần nhất (đến {last_month_label})"
+
     return {
-        "total_sales":            total_sales,
-        "total_sales_fmt":        _fmt_bn(total_sales),
-        "total_payment":          total_payment,
-        "total_payment_fmt":      _fmt_bn(total_payment),
-        "total_outstanding":      total_out,
-        "total_outstanding_fmt":  _fmt_bn(total_out),
-        "payment_rate_pct":       payment_rate_pct,
-        "months_with_data":       months_with_data,
-        "trend":                  trend,
-        "payment_trend":          payment_trend,
-        "trend_direction":        trend_direction,
-        "confidence":             confidence,
+        "total_sales":               total_sales,
+        "total_sales_fmt":           _fmt_bn(total_sales),
+        "total_payment":             total_payment,
+        "total_payment_fmt":         _fmt_bn(total_payment),
+        "total_outstanding":         total_out,
+        "total_outstanding_fmt":     _fmt_bn(total_out),
+        "payment_rate_pct":          payment_rate_pct,
+        "months_with_data":          months_with_data,
+        "trend":                     trend,
+        "payment_trend":             payment_trend,
+        "trend_direction":           trend_direction,
+        "confidence":                confidence,
+        "predicted_next_month":      predicted_next_month,
+        "predicted_next_month_fmt":  predicted_next_month_fmt,
+        "prediction_basis":          prediction_basis,
+        "last_month_label":          last_month_label,
     }
 
 
@@ -1834,57 +1852,86 @@ def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str)
             "source": "engine:low_risk",
         }
 
-    # ── revenue_forecast ───────────────────────────────────────────────────────
+    # ── forecast_revenue ───────────────────────────────────────────────────────
     if intent == "revenue_forecast":
-        f             = facts.get("forecast", {})
-        trend         = f.get("trend", {})
-        payment_trend = f.get("payment_trend", {})
-        confidence    = f.get("confidence", "Trung bình")
-        payment_rate  = f.get("payment_rate_pct", 0.0)
-        direction     = f.get("trend_direction", "stable")
+        f              = facts.get("forecast", {})
+        trend          = f.get("trend", {})
+        payment_trend  = f.get("payment_trend", {})
+        confidence     = f.get("confidence", "Trung bình")
+        payment_rate   = f.get("payment_rate_pct", 0.0)
+        direction      = f.get("trend_direction", "stable")
+        predicted_fmt  = f.get("predicted_next_month_fmt", "N/A")
+        predicted_val  = f.get("predicted_next_month", 0.0)
+        basis          = f.get("prediction_basis", "")
+        months_data    = f.get("months_with_data", 0)
 
-        lines = [
-            f"Doanh thu tích lũy năm {display_year}: {f.get('total_sales_fmt', 'N/A')}",
-            f"Thu tiền đã thu: {f.get('total_payment_fmt', 'N/A')}  ·  Dư nợ còn lại: {f.get('total_outstanding_fmt', 'N/A')}",
-            "", "Tóm tắt:",
-        ]
+        if predicted_val == 0.0 or months_data < 2:
+            _answer_text = "Chưa đủ dữ liệu để dự báo doanh thu tháng tới."
+            logger.info("[engine_answer] template=revenue_forecast insufficient_data")
+            return {
+                "answer": _answer_text,
+                "items": [],
+                "has_action": False,
+                "suggested_questions": [
+                    "Tổng doanh thu hiện tại là bao nhiêu?",
+                    "Khách hàng nào dư nợ lớn nhất?",
+                ],
+                "source": "engine:forecast:no_data",
+            }
+
         chg = trend.get("change", "")
+        trend_line = ""
         if chg:
             d_word = "Tăng" if "↑" in chg else "Giảm"
-            lines.append(f"- {d_word} {chg.replace('↑','').replace('↓','')} doanh số so với kỳ trước")
+            trend_line = f"{d_word} {chg.replace('↑','').replace('↓','')} so với tháng trước"
+
         pchg = payment_trend.get("change", "")
+        payment_line = ""
         if pchg:
             p_dir = "tăng" if "↑" in pchg else "giảm"
-            lines.append(f"- Thu tiền {p_dir} {pchg.replace('↑','').replace('↓','')} so với kỳ trước")
-        lines.append(f"- Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%")
+            payment_line = f"Thu tiền {p_dir} {pchg.replace('↑','').replace('↓','')} so với tháng trước"
 
-        lines += ["", f"Độ tin cậy: {confidence}", "", "Gợi ý:"]
-        if f.get("total_outstanding", 0) > 0:
-            lines.append(f"- Theo dõi các khoản phải thu còn lại ({f.get('total_outstanding_fmt','N/A')}) cuối kỳ.")
+        lines = [
+            f"📈 Dự báo doanh thu tháng tới: ~{predicted_fmt}",
+            "",
+        ]
+        if basis:
+            lines.append(f"Cơ sở dự báo: {basis}")
+        if trend_line:
+            lines.append(f"Xu hướng: {trend_line}")
+        if payment_line:
+            lines.append(payment_line)
+        lines.append(f"Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%")
+        lines += [
+            "",
+            f"Độ tin cậy: {confidence}",
+            "",
+            "Giới hạn dự báo:",
+            f"- Dựa trên {months_data} tháng dữ liệu lịch sử — không tính biến động thị trường.",
+            "- Kết quả thực tế có thể chênh lệch nếu có thay đổi đột ngột về kinh doanh.",
+        ]
         if payment_rate < 70:
-            lines.append(f"- Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi công nợ.")
+            lines.append(f"\n⚠ Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi để đạt dự báo.")
         if direction == "down":
-            lines.append("- Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
-        if lines[-1] == "Gợi ý:":
-            lines.append("- Duy trì theo dõi xu hướng thu tiền để dự báo chính xác hơn.")
+            lines.append("⚠ Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
 
         _answer_text = "\n".join(lines)
         logger.info(
-            "[engine_answer] template=revenue_forecast confidence=%s answer_preview=%r",
-            confidence, _answer_text[:120],
+            "[engine_answer] template=revenue_forecast confidence=%s predicted=%s answer_preview=%r",
+            confidence, predicted_fmt, _answer_text[:120],
         )
         return {
             "answer": _answer_text,
             "items": [
-                {"label": "DS tích lũy",    "value": f.get("total_sales_fmt", "N/A")},
-                {"label": "Thu tiền",       "value": f.get("total_payment_fmt", "N/A")},
-                {"label": "Dư nợ hiện tại", "value": f.get("total_outstanding_fmt", "N/A")},
-                {"label": "Tỷ lệ thu tiền", "value": f"{payment_rate:.1f}%"},
-                {"label": "Độ tin cậy",     "value": confidence},
+                {"label": "Dự báo tháng tới",   "value": predicted_fmt},
+                {"label": "So với tháng trước", "value": chg.replace("↑", "+").replace("↓", "") if chg else "—"},
+                {"label": "Tỷ lệ thu tiền",      "value": f"{payment_rate:.1f}%"},
+                {"label": "Dư nợ hiện tại",      "value": f.get("total_outstanding_fmt", "N/A")},
+                {"label": "Độ tin cậy",          "value": confidence},
             ],
             "has_action": f.get("total_outstanding", 0) > 0,
             "suggested_questions": [
-                "Xu hướng thanh toán tháng gần nhất?",
+                "Tháng trước doanh thu thực tế là bao nhiêu?",
                 "Khách hàng nào dư nợ lớn nhất?",
                 "Aging quá hạn hiện tại thế nào?",
             ],

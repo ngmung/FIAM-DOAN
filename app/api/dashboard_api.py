@@ -4621,7 +4621,7 @@ def copilot_ask():
         if req_hr is not None:
             tail += f"\n\nCommand Center: {req_hr} KH rủi ro cao — xử lý song song."
         if req_debt_tr is not None and req_debt_tr > 0:
-            tail += f"\nKPI công nợ biến động ~{req_debt_tr:+.1f}% so với kỳ trước."
+            tail += f"\nKPI công nợ biến động ~{req_debt_tr:+.1f}% so với tháng trước."
         return _ok(ctx_prefix + "\n".join(lines) + tail, items, has_action=True)
 
     # ════════════════════════════════════════════════════════════════════════
@@ -4684,11 +4684,12 @@ def copilot_ask():
         )
 
     # ════════════════════════════════════════════════════════════════════════
-    # INTENT 10 — Dự báo doanh thu 30 ngày
+    # INTENT 10 — forecast_revenue: Dự báo doanh thu tháng tới
     # ════════════════════════════════════════════════════════════════════════
     if _q("dự báo", "tháng tới", "30 ngày", "tương lai",
-          "revenue forecast", "dự kiến thu", "kỳ tới",
-          "tháng sau", "tuần tới", "doanh thu tháng"):
+          "revenue forecast", "forecast revenue", "dự kiến thu", "kỳ tới",
+          "tháng sau", "tuần tới", "doanh thu tháng",
+          "forecast", "next month", "predict", "dự kiến doanh"):
         # Ưu tiên total_sales (doanh thu thực); fallback sang total_payment
         if "total_sales" in df.columns:
             monthly_revenue = df.groupby("month")["total_sales"].sum().sort_index()
@@ -4699,54 +4700,51 @@ def copilot_ask():
         else:
             monthly_revenue = pd.Series(dtype=float)
             revenue_label = "doanh thu"
-        if len(monthly_revenue) >= 2:
-            recent_n = min(3, len(monthly_revenue))
-            avg = float(monthly_revenue.tail(recent_n).mean())
-            prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
-            delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
-            trend_str = f"+{delta_pct:.1f}%" if delta_pct > 0 else f"{delta_pct:.1f}%"
-            trend_word = "Tăng" if delta_pct > 0 else ("Giảm" if delta_pct < 0 else "Ổn định")
-            if recent_n >= 3:
-                std = float(monthly_revenue.tail(3).std())
-                cv = std / avg if avg > 0 else 0
-                conf_pct = max(60, min(95, 95 - cv * 70))
-                confidence_str = "Cao" if conf_pct >= 85 else ("Trung bình" if conf_pct >= 70 else "Thấp")
-            else:
-                conf_pct = 70.0
-                confidence_str = "Trung bình"
-            # payment rate
-            total_sales_all  = float(df["total_sales"].sum())  if "total_sales"  in df.columns else 0.0
-            total_payment_all = float(df["total_payment"].sum()) if "total_payment" in df.columns else 0.0
-            payment_rate = (total_payment_all / total_sales_all * 100) if total_sales_all > 0 else 0.0
-            # build rich template matching engine output
-            answer_lines = [
-                f"📈 Dự báo doanh thu tháng tới: ~{_fmt_billion(avg)}",
-                "",
-                "Tóm tắt:",
-                f"- {revenue_label.capitalize()} trung bình {recent_n} tháng gần nhất: ~{_fmt_billion(avg)}",
-                f"- {trend_word} {trend_str} so với kỳ trước",
-                f"- Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%",
-                "",
-                f"Độ tin cậy: {confidence_str}",
-                "",
-                "Gợi ý:",
-            ]
-            if payment_rate < 70:
-                answer_lines.append(f"- Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi công nợ.")
-            if delta_pct < -5:
-                answer_lines.append("- Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
-            if len(answer_lines) == 0 or answer_lines[-1] == "Gợi ý:":
-                answer_lines.append("- Duy trì theo dõi xu hướng thu tiền để dự báo chính xác hơn.")
-            items = [
-                {"label": "Dự báo tháng tới",         "value": _fmt_billion(avg)},
-                {"label": "So kỳ trước",               "value": trend_str},
-                {"label": f"Số tháng phân tích",       "value": f"{recent_n} tháng"},
-                {"label": "Tỷ lệ thu tiền",            "value": f"{payment_rate:.1f}%"},
-                {"label": "Độ tin cậy",                "value": confidence_str},
-            ]
-            return _ok(ctx_prefix + "\n".join(answer_lines), items)
+        if len(monthly_revenue) < 2:
+            return _ok("Chưa đủ dữ liệu để dự báo doanh thu tháng tới.", [])
+        recent_n = min(3, len(monthly_revenue))
+        avg = float(monthly_revenue.tail(recent_n).mean())
+        prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
+        delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
+        trend_str = f"+{delta_pct:.1f}%" if delta_pct > 0 else f"{delta_pct:.1f}%"
+        trend_word = "Tăng" if delta_pct > 0 else ("Giảm" if delta_pct < 0 else "Ổn định")
+        if recent_n >= 3:
+            std = float(monthly_revenue.tail(3).std())
+            cv = std / avg if avg > 0 else 0
+            conf_pct = max(60, min(95, 95 - cv * 70))
+            confidence_str = "Cao" if conf_pct >= 85 else ("Trung bình" if conf_pct >= 70 else "Thấp")
         else:
-            return _ok(ctx_prefix + "Chưa đủ dữ liệu nhiều tháng để dự báo doanh thu.", [])
+            conf_pct = 70.0
+            confidence_str = "Trung bình"
+        total_sales_all   = float(df["total_sales"].sum())   if "total_sales"   in df.columns else 0.0
+        total_payment_all = float(df["total_payment"].sum()) if "total_payment" in df.columns else 0.0
+        payment_rate = (total_payment_all / total_sales_all * 100) if total_sales_all > 0 else 0.0
+        last_month = str(monthly_revenue.index[-1]) if len(monthly_revenue) > 0 else "gần nhất"
+        answer_lines = [
+            f"📈 Dự báo {revenue_label} tháng tới: ~{_fmt_billion(avg)}",
+            "",
+            f"Cơ sở dự báo: Trung bình {revenue_label} {recent_n} tháng gần nhất (đến {last_month})",
+            f"Xu hướng: {trend_word} {trend_str} so với tháng trước",
+            f"Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%",
+            "",
+            f"Độ tin cậy: {confidence_str} ({conf_pct:.0f}%)",
+            "",
+            "Giới hạn dự báo:",
+            f"- Dựa trên {recent_n} tháng dữ liệu lịch sử — không tính biến động thị trường.",
+            "- Kết quả thực tế có thể chênh lệch nếu có thay đổi đột ngột về kinh doanh.",
+        ]
+        if payment_rate < 70:
+            answer_lines.append(f"\n⚠ Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi để đạt dự báo.")
+        if delta_pct < -5:
+            answer_lines.append("⚠ Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
+        items = [
+            {"label": "Dự báo tháng tới",    "value": _fmt_billion(avg)},
+            {"label": "So với tháng trước",  "value": trend_str},
+            {"label": "Số tháng phân tích",  "value": f"{recent_n} tháng"},
+            {"label": "Tỷ lệ thu tiền",      "value": f"{payment_rate:.1f}%"},
+            {"label": "Độ tin cậy",          "value": confidence_str},
+        ]
+        return _ok(ctx_prefix + "\n".join(answer_lines), items)
 
     # ════════════════════════════════════════════════════════════════════════
     # INTENT 11 — Gợi ý / chiến lược giảm nợ
@@ -4771,9 +4769,12 @@ def copilot_ask():
         return _ok(answer, items, has_action=True)
 
     # ════════════════════════════════════════════════════════════════════════
-    # INTENT 12 — Doanh thu
+    # INTENT 12 — revenue_summary: Tổng kết doanh thu (không phải dự báo)
     # ════════════════════════════════════════════════════════════════════════
-    if _q("doanh thu", "revenue", "bán hàng", "tổng bán", "doanh số"):
+    if _q("doanh thu", "revenue", "bán hàng", "tổng bán", "doanh số") and not _q(
+        "dự báo", "tháng tới", "tháng sau", "forecast", "next month",
+        "kỳ tới", "predict", "dự kiến doanh",
+    ):
         total_sales = float(df["total_sales"].sum()) if "total_sales" in df.columns else 0.0
         n_months = df["month"].nunique() if "month" in df.columns else 1
         avg_monthly = total_sales / n_months if n_months > 0 else 0.0
