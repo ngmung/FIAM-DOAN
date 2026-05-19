@@ -62,17 +62,29 @@ export default function Sidebar() {
 
   const alertBadge = useMemo(() => {
     if (!Array.isArray(alertsForBadge)) return 0
-    const statusMap = loadAlertStatuses()
-    return alertsForBadge.filter((a) => (statusMap[a.id] ?? "pending") !== "done").length
+    const localMap = loadAlertStatuses()
+    return alertsForBadge.filter((a) => {
+      // Ưu tiên backend status; fallback localStorage; fallback "pending"
+      const s = a.status ?? localMap[a.id] ?? "pending"
+      return s !== "done"
+    }).length
   }, [alertsForBadge, alertStatusTick])
 
   const notificationBadge = Array.isArray(notificationsForBadge) ? notificationsForBadge.length : 0
 
-  // Badge AI Timeline = số event TUẦN NÀY chưa hoàn thành (cùng scope với page mặc định)
+  // Badge AI Timeline = số alert chưa xử lý (đồng bộ với backend status)
   const timelineOpenBadge = useMemo(() => {
+    if (Array.isArray(alertsForBadge) && alertsForBadge.length > 0) {
+      const localMap = loadAlertStatuses()
+      return alertsForBadge.filter((a) => {
+        const s = a.status ?? localMap[a.id] ?? "pending"
+        return s !== "done"
+      }).length
+    }
+    // Fallback: calendar events chưa hoàn thành
     const events = calendarForBadge?.events ?? []
     return events.filter((e) => !(e.status ?? "").toLowerCase().includes("hoàn")).length
-  }, [calendarForBadge])
+  }, [alertsForBadge, calendarForBadge, alertStatusTick])
 
   const getMenuBadge = (
     badgeType?: "tasks_open" | "alerts" | "notifications" | "timeline_open" | "platform_pending_tenants"

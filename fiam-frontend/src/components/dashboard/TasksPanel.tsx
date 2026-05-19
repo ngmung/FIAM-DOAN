@@ -114,7 +114,7 @@ function inferTaskSource(task: TaskItem): string {
     blob.includes("batch") ||
     blob.includes("top risk") ||
     blob.includes("mart")
-  if (hasAi) return "Ưu tiên từ AI / mart (queue tự động)"
+  if (hasAi) return "Ưu tiên từ AI (queue tự động)"
   if (log.some((l) => /giao cho/i.test(l.text))) return "Giao bởi quản lý / quản trị (có chỉ định trong log)"
   return "Cập nhật thủ công trên hàng đợi"
 }
@@ -146,31 +146,17 @@ function riskLevelBadge(
   return { label: "Rủi ro thấp", cls: "bg-emerald-100 text-emerald-800 border-emerald-200" }
 }
 
-function fmtApiTrendPct(n: number | null | undefined): string | null {
-  if (n == null || !Number.isFinite(n)) return null
-  const sign = n > 0 ? "+" : ""
-  return `${sign}${n.toFixed(1)}% so với kỳ trước`
+function fmtApiTrendPct(_n: number | null | undefined): null {
+  return null
 }
 
-/** Delta % từ 2 điểm cuối sparkline KPI (dữ liệu API thật). */
-function kpiSparkDeltaPct(sp: number[] | undefined): string | null {
-  if (!sp?.length || sp.length < 2) return null
-  const a = sp[sp.length - 2]
-  const b = sp[sp.length - 1]
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
-  if (a === 0) return b !== 0 ? `${b > a ? "+" : ""}${((b - a) * 100).toFixed(1)}%` : null
-  const pct = ((b - a) / Math.abs(a)) * 100
-  if (!Number.isFinite(pct)) return null
-  const sign = pct > 0 ? "+" : ""
-  return `${sign}${pct.toFixed(1)}%`
-}
 
 function AgingBucketBar({ days }: { days: number | null | undefined }) {
   const idx = agingBucketIndex(days)
   const labels = ["0–30", "31–60", "61–90", "90+"] as const
   return (
     <div className="mt-2">
-      <p className="text-[10px] font-bold uppercase text-slate-500">Phân khúc tuổi nợ (mart)</p>
+      <p className="text-[10px] font-bold uppercase text-slate-500">Phân khúc tuổi nợ</p>
       <div className="flex gap-0.5 h-2.5 rounded-md overflow-hidden mt-1.5 bg-slate-100">
         {labels.map((_, i) => (
           <div
@@ -196,10 +182,10 @@ function AgingBucketBar({ days }: { days: number | null | undefined }) {
       </div>
       {days != null && Number.isFinite(days) ? (
         <p className="text-[11px] text-slate-600 mt-1.5">
-          Ngày kể từ thanh toán cuối (mart): <span className="font-bold tabular-nums">{Math.round(days)}</span>
+          Ngày kể từ thanh toán cuối: <span className="font-bold tabular-nums">{Math.round(days)}</span>
         </p>
       ) : (
-        <p className="text-[11px] text-slate-400 mt-1.5">Chưa có dòng mart khớp tên — không hiển thị tuổi nợ.</p>
+        <p className="text-[11px] text-slate-400 mt-1.5">Chưa có dữ liệu khớp tên — không hiển thị tuổi nợ.</p>
       )}
     </div>
   )
@@ -228,8 +214,8 @@ function WorkspaceAiInsightBlock({
   if (hrTrend != null && Number.isFinite(hrTrend)) {
     trendParts.push(
       hrTrend > 0
-        ? `Cảnh báo mart ↑ ${hrTrend.toFixed(1)}%`
-        : `Cảnh báo mart ↓ ${Math.abs(hrTrend).toFixed(1)}%`
+        ? `Cảnh báo rủi ro ↑ ${hrTrend.toFixed(1)}%`
+        : `Cảnh báo rủi ro ↓ ${Math.abs(hrTrend).toFixed(1)}%`
     )
   }
   if (debtTrend != null && Number.isFinite(debtTrend) && debtTrend !== 0) {
@@ -240,7 +226,7 @@ function WorkspaceAiInsightBlock({
     )
   }
   if (riskMatch && riskMatch.risk_score >= 65) {
-    trendParts.push("Điểm rủi ro mart cao")
+    trendParts.push("Điểm rủi ro cao")
   }
   const trendSummary =
     trendParts.length > 0
@@ -278,7 +264,7 @@ function WorkspaceAiInsightBlock({
         <Sparkles className="w-5 h-5 text-violet-700 shrink-0" />
         <div>
           <p className="text-[10px] font-black uppercase tracking-wider text-violet-950">AI Intelligence</p>
-          <p className="text-[10px] font-semibold text-violet-800/90">Điểm · xu hướng · khuyến nghị (mart + KPI)</p>
+          <p className="text-[10px] font-semibold text-violet-800/90">Điểm · xu hướng · khuyến nghị</p>
         </div>
       </div>
       <div className="flex flex-col sm:flex-row gap-3 items-stretch">
@@ -429,7 +415,6 @@ function TaskKpiCard({
   label: string
   value: string | number
   sub?: string
-  /** Xu hướng từ API KPI (thật), ví dụ % công nợ */
   trend?: string | null
   accent?: "default" | "amber" | "rose" | "emerald" | "violet" | "blue" | "indigo"
 }) {
@@ -488,7 +473,7 @@ export default function TasksPanel({
   workspaceShowAutomationStrip = true,
   workspacePurpose = "inbox",
   analyticsToolbarFilter = "ALL",
-  analyticsScopeLabel,
+  analyticsScopeLabel: _analyticsScopeLabel,
 }: PanelProps) {
   const effLimit = layout === "workspace" ? Math.max(limit, 40) : limit
   const { data: tasks, isLoading, isPending, isError } = useTasks(effLimit)
@@ -739,11 +724,6 @@ export default function TasksPanel({
     return { count: n, billionTy }
   }, [scopedRows])
 
-  const martHighRiskSpark = useMemo(
-    () => kpiSparkDeltaPct(kpiApi?.high_risk_count.sparkline),
-    [kpiApi]
-  )
-
   const riskByNorm = useMemo(() => {
     const m = new Map<string, RiskCustomerMartRow>()
     for (const r of riskCustomers) {
@@ -859,7 +839,7 @@ export default function TasksPanel({
                   </p>
                 ) : rk?.aging_days_since_last_payment != null ? (
                   <p className="text-[10px] font-semibold text-slate-600 mt-0.5">
-                    Tuổi nợ mart · {Math.round(rk.aging_days_since_last_payment)} ngày
+                    Tuổi nợ · {Math.round(rk.aging_days_since_last_payment)} ngày
                   </p>
                 ) : null}
                 <div className="flex flex-wrap gap-1 mt-1.5">
@@ -882,12 +862,12 @@ export default function TasksPanel({
                           ? rk.hint.trim().slice(0, 42) + (rk.hint.length > 42 ? "…" : "")
                           : rk.suggestion?.trim()
                             ? rk.suggestion.trim().slice(0, 42) + (rk.suggestion.length > 42 ? "…" : "")
-                            : "Khuyến nghị mart"}
+                            : "Khuyến nghị"}
                       </span>
                     </>
                   ) : (
                     <span className="inline-flex px-1.5 py-0.5 rounded border border-dashed border-slate-300 text-[9px] font-semibold text-slate-500">
-                      AI — chưa khớp mart
+                      AI — chưa có dữ liệu
                     </span>
                   )}
                 </div>
@@ -905,18 +885,10 @@ export default function TasksPanel({
                 >
                   {riskBadge.label}
                 </span>
-                {martHighRiskSpark ? (
-                  <span className="text-[10px] font-black text-rose-700 tabular-nums">
-                    {martHighRiskSpark} · HR mart
-                  </span>
-                ) : kpiApi != null && fmtApiTrendPct(kpiApi.overdue_rate.trend) ? (
-                  <span className="text-[10px] font-bold text-amber-800 max-w-[140px] leading-snug">
-                    {fmtApiTrendPct(kpiApi.overdue_rate.trend)} (SLA danh mục)
-                  </span>
-                ) : null}
+                {null}
               </div>
             ) : (
-              <span className="text-[11px] font-semibold text-slate-400">Chưa khớp mart</span>
+              <span className="text-[11px] font-semibold text-slate-400">Chưa có dữ liệu</span>
             )}
           </td>
           <td className="py-2.5 px-3 text-right font-extrabold text-blue-900 whitespace-nowrap tabular-nums tracking-tight">
@@ -1000,7 +972,7 @@ export default function TasksPanel({
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem
                     onClick={() =>
-                      setFeedback("Gọi KH — tích hợp click-to-call khi có CRM / số trong mart.")
+                      setFeedback("Gọi KH — tích hợp click-to-call khi có CRM / số điện thoại.")
                     }
                   >
                     Gọi khách hàng
@@ -1149,8 +1121,8 @@ export default function TasksPanel({
                 label="Quá hạn SLA"
                 value={overdueSla}
                 accent={overdueSla > 0 ? "rose" : "default"}
-                sub="Theo hạn việc"
-                trend={fmtApiTrendPct(kpiApi?.overdue_rate.trend)}
+                sub="Theo workflow hiện tại"
+                trend={null}
               />
               <TaskKpiCard
                 label="Chờ phản hồi KH"
@@ -1160,11 +1132,11 @@ export default function TasksPanel({
                 trend={null}
               />
               <TaskKpiCard
-                label="High risk (mart)"
+                label="Rủi ro cao"
                 value={kpiApi?.high_risk_count.value ?? "—"}
                 accent="indigo"
-                trend={fmtApiTrendPct(kpiApi?.high_risk_count.trend)}
-                sub={analyticsScopeLabel ?? "KPI dashboard"}
+                trend={null}
+                sub="Khách hàng ưu tiên xử lý"
               />
             </>
           ) : (
@@ -1174,11 +1146,7 @@ export default function TasksPanel({
                 value={kpis.open}
                 accent="blue"
                 sub="Không gồm Hoàn thành / Thất bại"
-                trend={
-                  martHighRiskSpark
-                    ? `${martHighRiskSpark} high-risk (KPI mart)`
-                    : fmtApiTrendPct(kpiApi?.debt.trend)
-                }
+                trend={null}
               />
               <TaskKpiCard
                 label="Quá hạn (SLA)"
@@ -1421,7 +1389,7 @@ export default function TasksPanel({
                         </p>
                       ) : (
                         <p className="text-[10px] text-slate-400 mt-0.5">
-                          Chưa khớp mart — chưa có mã từ API risk-customers
+                          Chưa có dữ liệu — chưa có mã từ API risk-customers
                         </p>
                       )}
                     </div>
@@ -1689,7 +1657,7 @@ export default function TasksPanel({
                               type="button"
                               size="sm"
                               className="text-[10px] h-9 bg-emerald-600 hover:bg-emerald-700 text-white border-0"
-                              onClick={() => setFeedback("Ghi nhận cuộc gọi — tích hợp CRM khi có số trong mart.")}
+                              onClick={() => setFeedback("Ghi nhận cuộc gọi — tích hợp CRM khi có số điện thoại.")}
                             >
                               <Phone className="w-3 h-3 mr-1" />
                               Gọi điện
@@ -1836,7 +1804,7 @@ export default function TasksPanel({
                         )
                         return first
                           ? deriveAiRationale(first)[0]
-                          : "Ưu tiên xử lý các việc có mức Cao và các khoản quá hạn SLA. Dùng “Tạo việc top 5 KH (AI)” để làm đầy queue từ mart — rất giống SaaS vận hành thực tế."
+                          : 'Ưu tiên xử lý các việc có mức Cao và các khoản quá hạn SLA. Dùng “Tạo việc top 5 KH (AI)” để làm đầy queue từ dữ liệu rủi ro — rất giống SaaS vận hành thực tế.'
                       })()}
                     </p>
                   </div>

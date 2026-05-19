@@ -20,9 +20,10 @@ export function getComparisonMode(): DashboardComparisonMode {
   return DASHBOARD_MULTI_YEAR ? "yoy" : "prev_month"
 }
 
+/** Chỉ gọi khi backend xác nhận can_compare === true. */
 export function comparisonTrendLabel(mode: DashboardComparisonMode): string {
-  if (mode === "yoy") return "so với cùng kỳ 2025"
-  return "so với tháng trước"
+  if (mode === "yoy") return "so với cùng kỳ năm trước"
+  return "so với tháng liền trước (đã xác nhận)"
 }
 
 /** Dòng phụ dưới tiêu đề Command Center */

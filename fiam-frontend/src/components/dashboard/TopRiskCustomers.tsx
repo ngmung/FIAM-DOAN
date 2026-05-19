@@ -1,4 +1,4 @@
-import { Phone, Mail, MoreVertical, Loader2, X } from "lucide-react"
+import { Mail, MoreVertical, Loader2, X, ArrowUpRight } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { useTopRisk, useCreateCustomTask } from "@/hooks/useDashboard"
@@ -11,24 +11,18 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 import { dispatchCopilotPrefill } from "@/lib/copilotPrefill"
-
-function fmtVND(value: number) {
-  if (!value || value === 0) return "0"
-  const abs = Math.abs(value)
-  const sign = value < 0 ? "-" : ""
-  return sign + abs.toLocaleString("vi-VN")
-}
+import { cn } from "@/lib/utils"
 
 function fmtTy(value: number) {
   if (!value) return "0"
   if (Math.abs(value) >= 1e9) return `${(value / 1e9).toFixed(2)} tỷ`
-  return `${(value / 1e6).toFixed(0)} triệu`
+  return `${(value / 1e6).toFixed(0)} tr`
 }
 
 function openMailtoCustomer(name: string) {
-  const subject = encodeURIComponent(`Nhắc nợ / xử lý công nợ – ${name}`)
+  const subject = encodeURIComponent(`[FIAM] Risk Alert — ${name}`)
   const body = encodeURIComponent(
-    `Kính gửi Anh/Chị,\n\nLiên quan khách hàng: ${name}\n\nTrân trọng,`
+    `Kính gửi Anh/Chị,\n\nLiên quan phân tích rủi ro khách hàng: ${name}\n\nTrân trọng,`
   )
   window.location.href = `mailto:?subject=${subject}&body=${body}`
 }
@@ -41,16 +35,18 @@ async function copyLine(label: string, text: string) {
   }
 }
 
-/** Một dòng giải thích rủi ro cho list view */
-function explainMini(c: TopRiskCustomer): string {
-  const bits: string[] = []
-  const ratio = c.total_debt > 0 ? c.overdue_debt / c.total_debt : 0
-  if (c.overdue_debt > 0) bits.push("quá hạn > 30 ngày (theo mart)")
-  if (ratio >= 0.35) bits.push("quá hạn chiếm tỷ trọng lớn trên tổng nợ")
-  if (c.risk_score >= 90) bits.push("risk score rất cao")
-  if (c.risk_score >= 70 && bits.length < 3) bits.push("tỷ lệ thanh toán thấp hơn nhóm khách sạch")
-  if (bits.length === 0) bits.push("tích lũy nợ và điểm rủi ro theo mô hình mart")
-  return `Lý do: ${bits.slice(0, 3).join(", ")}.`
+function getRiskLevel(score: number): { label: string; cls: string; dot: string } {
+  if (score >= 85) return { label: "Rất cao", cls: "bg-rose-100 text-rose-700 border-rose-200", dot: "bg-rose-500" }
+  if (score >= 65) return { label: "Cao", cls: "bg-orange-100 text-orange-700 border-orange-200", dot: "bg-orange-500" }
+  if (score >= 35) return { label: "Trung bình", cls: "bg-amber-100 text-amber-700 border-amber-200", dot: "bg-amber-500" }
+  return { label: "Thấp", cls: "bg-emerald-100 text-emerald-700 border-emerald-200", dot: "bg-emerald-500" }
+}
+
+function getRiskAction(score: number): string {
+  if (score >= 85) return "Cần xử lý ngay"
+  if (score >= 65) return "Ưu tiên cao"
+  if (score >= 35) return "Theo dõi"
+  return "Giám sát"
 }
 
 function RiskProfileModal({
@@ -68,25 +64,10 @@ function RiskProfileModal({
   onMarkWatch: () => void
   onAskCopilot: () => void
 }) {
+  const risk = getRiskLevel(customer.risk_score)
   const total = customer.total_debt
   const overdue = customer.overdue_debt
   const overdueShare = total > 0 ? (overdue / total) * 100 : 0
-
-  const whyBullets = [
-    overdueShare > 0
-      ? `Công nợ quá hạn chiếm ${overdueShare.toFixed(1)}% tổng công nợ.`
-      : "Không ghi nhận số dư quá hạn tại bản mart mới nhất.",
-    overdue > 0
-      ? "Có hóa đơn / khoản phải thu quá hạn trên 30 ngày (theo quy tắc mart)."
-      : "Theo dõi thêm biến động thanh toán các kỳ tới.",
-    "Lịch sử thanh toán chậm trong các kỳ gần nhất (suy luận từ risk score và nợ tích lũy).",
-  ]
-
-  const recommends = [
-    "Gọi nhắc nợ trong 24 giờ.",
-    "Gửi email xác nhận kế hoạch thanh toán.",
-    "Tạm dừng gia hạn hạn mức tín dụng nếu chưa phản hồi.",
-  ]
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -98,27 +79,38 @@ function RiskProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="risk-profile-title"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-xl border border-gray-200 shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto"
+        className="bg-white rounded-2xl border border-gray-100 shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-gray-100 bg-white">
+        {/* Header */}
+        <div className="sticky top-0 flex items-start justify-between gap-3 px-5 py-4 border-b border-gray-100 bg-white rounded-t-2xl">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-600">
-              Hồ sơ rủi ro khách hàng
-            </p>
-            <h2 id="risk-profile-title" className="text-lg font-bold text-gray-900 mt-1">
+            <div className="flex items-center gap-2 mb-1">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border",
+                  risk.cls
+                )}
+              >
+                <span className={cn("w-1.5 h-1.5 rounded-full", risk.dot)} />
+                Rủi ro {risk.label}
+              </span>
+              <span className="text-[10px] font-bold text-indigo-600 uppercase tracking-wide">
+                Hồ sơ rủi ro
+              </span>
+            </div>
+            <h2 id="risk-profile-title" className="text-lg font-bold text-gray-900">
               {customer.name}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Mã: {customer.customer_id} · Tổng nợ: {fmtTy(total)} · Quá hạn: {fmtTy(overdue)} · Risk{" "}
-              {customer.risk_score}
+              Mã: {customer.customer_id} · Dư nợ: {fmtTy(total)} · Điểm rủi ro: {customer.risk_score}/100
             </p>
           </div>
           <Button
@@ -133,73 +125,119 @@ function RiskProfileModal({
           </Button>
         </div>
 
-        <div className="px-5 py-4 space-y-5 text-sm">
+        {/* Risk score bar */}
+        <div className="px-5 pt-4">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-medium text-gray-600">Điểm rủi ro</span>
+            <span className="text-sm font-bold text-gray-900">{customer.risk_score}/100</span>
+          </div>
+          <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+            <div
+              className={cn(
+                "h-full rounded-full transition-all",
+                customer.risk_score >= 85
+                  ? "bg-gradient-to-r from-rose-500 to-rose-600"
+                  : customer.risk_score >= 65
+                    ? "bg-gradient-to-r from-orange-500 to-amber-500"
+                    : "bg-gradient-to-r from-amber-400 to-yellow-500"
+              )}
+              style={{ width: `${customer.risk_score}%` }}
+            />
+          </div>
+          {overdueShare > 0 && (
+            <p className="text-[11px] text-gray-500 mt-1.5">
+              Dư nợ quá hạn: {overdueShare.toFixed(1)}% tổng dư nợ
+            </p>
+          )}
+        </div>
+
+        <div className="px-5 py-4 space-y-4 text-sm">
           <section>
             <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide mb-2">
-              1. Vì sao rủi ro cao?
+              Vì sao rủi ro cao?
             </h4>
-            <ul className="list-disc pl-5 space-y-1 text-xs text-gray-700">
-              {whyBullets.map((t, i) => (
-                <li key={i}>{t}</li>
-              ))}
+            <ul className="space-y-1.5">
+              {overdueShare > 0 && (
+                <li className="flex gap-2 text-xs text-gray-700">
+                  <span className="text-rose-500 shrink-0">•</span>
+                  Dư nợ quá hạn chiếm {overdueShare.toFixed(1)}% tổng dư nợ — cần ưu tiên xử lý.
+                </li>
+              )}
+              <li className="flex gap-2 text-xs text-gray-700">
+                <span className="text-rose-500 shrink-0">•</span>
+                Điểm rủi ro {customer.risk_score}/100 — vượt ngưỡng cảnh báo cao.
+              </li>
+              <li className="flex gap-2 text-xs text-gray-700">
+                <span className="text-rose-500 shrink-0">•</span>
+                Tổng dư nợ: {fmtTy(total)} đang trong vùng giám sát.
+              </li>
             </ul>
           </section>
 
           <section>
             <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide mb-2">
-              2. Hệ thống khuyến nghị gì?
+              Hành động ưu tiên
             </h4>
-            <ul className="list-disc pl-5 space-y-1 text-xs text-gray-700">
-              {recommends.map((t, i) => (
-                <li key={i}>{t}</li>
-              ))}
-            </ul>
+            {(customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).suggestions?.length ||
+             (customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).ai_suggestions?.length ||
+             (customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).recommended_actions?.length ? (
+              <ul className="space-y-1.5">
+                {(
+                  (customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).suggestions ??
+                  (customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).ai_suggestions ??
+                  (customer as { suggestions?: string[]; ai_suggestions?: string[]; recommended_actions?: string[] }).recommended_actions ??
+                  []
+                ).map((t: string, i: number) => (
+                  <li key={i} className="flex gap-2 text-xs text-gray-700">
+                    <span className="text-indigo-500 shrink-0 font-bold">{i + 1}.</span>
+                    {t}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-gray-400 italic">Chưa có khuyến nghị chi tiết cho khách hàng này.</p>
+            )}
           </section>
 
-          <section>
-            <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide mb-2">
-              3. Hành động nhanh
-            </h4>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="xs"
-                disabled={isSaving}
-                className="text-[11px] normal-case tracking-normal font-medium"
-                onClick={onAssignAccounting}
-              >
-                Giao kế toán
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="text-[11px] normal-case tracking-normal font-medium"
-                onClick={() => openMailtoCustomer(customer.name)}
-              >
-                Tạo email nhắc nợ
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="text-[11px] normal-case tracking-normal font-medium border-violet-200 text-violet-800"
-                onClick={onAskCopilot}
-              >
-                Hỏi Copilot về KH này
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                disabled={isSaving}
-                className="text-[11px] normal-case tracking-normal font-medium"
-                onClick={onMarkWatch}
-              >
-                Đánh dấu theo dõi
-              </Button>
-            </div>
-          </section>
+          <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-100">
+            <Button
+              type="button"
+              size="xs"
+              disabled={isSaving}
+              className="text-[11px] normal-case tracking-normal font-medium bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 border-0"
+              onClick={onAssignAccounting}
+            >
+              Giao xử lý
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="text-[11px] normal-case tracking-normal font-medium"
+              onClick={() => openMailtoCustomer(customer.name)}
+            >
+              Gửi email
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="text-[11px] normal-case tracking-normal font-medium border-violet-200 text-violet-700"
+              onClick={onAskCopilot}
+            >
+              Hỏi AI Copilot
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={isSaving}
+              className="text-[11px] normal-case tracking-normal font-medium"
+              onClick={onMarkWatch}
+            >
+              Theo dõi
+            </Button>
+          </div>
         </div>
       </div>
     </div>
@@ -207,7 +245,6 @@ function RiskProfileModal({
 }
 
 type Props = {
-  /** Mặc định 10 — đồng bộ cache với Command Center */
   limit?: number
 }
 
@@ -219,21 +256,32 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
   const createTask = useCreateCustomTask()
   const [taskHint, setTaskHint] = useState<string | null>(null)
 
+  const display = customers?.slice(0, 5)
+
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5">
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-base font-semibold text-gray-900">
-          Top {limit} khách hàng rủi ro cao
-        </h3>
-        <Link to="/admin/risk-customers" className="text-sm font-medium text-blue-600 hover:text-blue-700">
-          Xem tất cả →
-        </Link>
+    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+      {/* Header */}
+      <div className="px-5 pt-5 pb-4 border-b border-gray-50">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-gray-900">Khách hàng rủi ro cao nhất</h3>
+            <p className="text-[11px] text-gray-400 mt-0.5">
+              {limit} khách hàng có AI Risk Score cao nhất
+            </p>
+          </div>
+          <Link
+            to="/admin/risk-customers"
+            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+          >
+            Xem tất cả <ArrowUpRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
 
       {taskHint ? (
-        <p className="mb-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
+        <div className="mx-5 mt-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2">
           {taskHint}
-        </p>
+        </div>
       ) : null}
 
       {selected ? (
@@ -254,16 +302,17 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
             const c = selected
             createTask.mutate(
               {
-                title: `Giao kế toán xử lý thu hồi — ${c.name}`,
+                title: `Xử lý rủi ro — ${c.name}`,
                 customer_name: c.name,
                 amount: fmtTy(c.total_debt),
                 priority: "Cao",
-                reason: `Risk ${c.risk_score}/100, quá hạn (ước tính) ${fmtTy(c.overdue_debt)} — từ hồ sơ rủi ro.`,
+                reason: `Risk Score ${c.risk_score}/100 — Revenue Impact ${fmtTy(c.total_debt)}.`,
                 icon: "alert-circle",
               },
               {
-                onSuccess: () => setTaskHint("Đã tạo việc trên server — xem “Việc cần làm hôm nay”."),
-                onError: () => window.alert("Không tạo được việc — kiểm tra đăng nhập/API."),
+                onSuccess: () =>
+                  setTaskHint('Đã tạo task — xem mục "Việc cần làm hôm nay".'),
+                onError: () => window.alert("Không tạo được task — kiểm tra đăng nhập/API."),
               }
             )
           }}
@@ -272,117 +321,168 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
             const c = selected
             createTask.mutate(
               {
-                title: `Theo dõi đặc biệt — ${c.name}`,
+                title: `Theo dõi rủi ro — ${c.name}`,
                 customer_name: c.name,
                 amount: fmtTy(c.overdue_debt),
                 priority: "Trung bình",
-                reason: `Theo dõi rủi ro khách ${c.customer_id} — risk ${c.risk_score}.`,
+                reason: `Theo dõi khách hàng ${c.customer_id} — Risk ${c.risk_score}.`,
                 icon: "file-text",
               },
               {
-                onSuccess: () => setTaskHint("Đã ghi nhận việc theo dõi."),
-                onError: () => window.alert("Không tạo được việc — kiểm tra đăng nhập/API."),
+                onSuccess: () => setTaskHint("Đã ghi nhận theo dõi."),
+                onError: () => window.alert("Không tạo được task — kiểm tra đăng nhập/API."),
               }
             )
           }}
         />
       ) : null}
 
-      { (isLoading || isPending) && (
-        <div className="flex items-center justify-center py-8">
-          <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+      {(isLoading || isPending) && (
+        <div className="flex items-center justify-center py-10">
+          <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" />
           <span className="ml-2 text-sm text-gray-500">Đang tải...</span>
         </div>
       )}
 
       {isError && (
-        <div className="py-6 text-center text-sm text-rose-600">Không thể tải danh sách khách hàng</div>
+        <div className="py-8 text-center text-sm text-rose-500">
+          Không thể tải danh sách khách hàng
+        </div>
       )}
 
       {!isLoading && !isPending && !isError && (!customers || customers.length === 0) && (
-        <div className="py-6 text-center text-sm text-gray-500">Chưa có dữ liệu khách hàng</div>
+        <div className="py-8 text-center text-sm text-gray-400">Chưa có dữ liệu</div>
       )}
 
-      {!isLoading && !isPending && !isError && customers && customers.length > 0 && (
-        <div className="overflow-x-auto space-y-2">
-          {customers.map((customer) => (
-            <div
-              key={customer.customer_id}
-              role="button"
-              tabIndex={0}
-              onClick={() => {
-                setSelected(customer)
-                dispatchCopilotPrefill(
-                  `Phân tích rủi ro khách hàng ${customer.name} (mã ${customer.customer_id}).`
-                )
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  setSelected(customer)
-                  dispatchCopilotPrefill(
-                    `Phân tích rủi ro khách hàng ${customer.name} (mã ${customer.customer_id}).`
-                  )
-                }
-              }}
-              className="rounded-lg border border-gray-100 bg-gray-50/50 hover:bg-white hover:border-gray-200 transition-colors px-3 py-2.5 cursor-pointer text-left"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-bold text-gray-400 w-4">{customer.rank}</span>
-                    <span className="text-sm font-semibold text-gray-900 line-clamp-2">
-                      {customer.name}
+      {!isLoading && !isPending && !isError && display && display.length > 0 && (
+        <>
+          {/* Table header */}
+          <div className="grid grid-cols-[auto_1fr_auto_auto_auto] gap-x-3 px-5 py-2.5 border-b border-gray-50">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">#</span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+              Khách hàng
+            </span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 text-right">
+              Điểm rủi ro
+            </span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 text-right">
+              Dư nợ
+            </span>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 text-center">
+              Hành động
+            </span>
+          </div>
+
+          {/* Table rows */}
+          <div className="divide-y divide-gray-50">
+            {display.map((customer) => {
+              const risk = getRiskLevel(customer.risk_score)
+              const actionLabel = getRiskAction(customer.risk_score)
+              return (
+                <div
+                  key={customer.customer_id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setSelected(customer)
+                    dispatchCopilotPrefill(
+                      `Phân tích rủi ro khách hàng ${customer.name} (mã ${customer.customer_id}).`
+                    )
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      setSelected(customer)
+                    }
+                  }}
+                  className="grid grid-cols-[auto_1fr_auto_auto_auto] gap-x-3 items-center px-5 py-3 hover:bg-gray-50/70 cursor-pointer transition-colors text-left"
+                >
+                  {/* Rank */}
+                  <span className="text-[11px] font-black text-gray-300 w-4 text-center">
+                    {customer.rank}
+                  </span>
+
+                  {/* Name + ID */}
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900 truncate">{customer.name}</p>
+                    <p className="text-[10px] text-gray-400">{customer.customer_id}</p>
+                  </div>
+
+                  {/* Risk badge */}
+                  <div className="flex flex-col items-end gap-1">
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border",
+                        risk.cls
+                      )}
+                    >
+                      <span className={cn("w-1.5 h-1.5 rounded-full", risk.dot)} />
+                      {customer.risk_score}
                     </span>
                   </div>
-                  <p className="text-[11px] text-gray-600 mt-1">
-                    Công nợ quá hạn {fmtVND(customer.overdue_debt)} · Risk {customer.risk_score}
-                  </p>
-                  <p className="text-[10px] text-slate-600 mt-1 leading-snug">{explainMini(customer)}</p>
-                </div>
-                <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="w-8 h-8 rounded-md hover:bg-blue-100 text-gray-500 hover:text-blue-600 flex items-center justify-center"
-                    title="Sao chép mã KH"
-                    onClick={() => void copyLine("Mã KH", customer.customer_id)}
+
+                  {/* Dư nợ */}
+                  <div className="text-right">
+                    <p className="text-xs font-semibold text-gray-800 tabular-nums">
+                      {fmtTy(customer.total_debt)}
+                    </p>
+                    <p className="text-[10px] text-gray-400">dư nợ</p>
+                  </div>
+
+                  {/* AI action label + actions */}
+                  <div
+                    className="flex items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <Phone className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    className="w-8 h-8 rounded-md hover:bg-blue-100 text-gray-500 hover:text-blue-600 flex items-center justify-center"
-                    title="Email nhắc nợ"
-                    onClick={() => openMailtoCustomer(customer.name)}
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                  </button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="w-8 h-8 rounded-md hover:bg-gray-100 text-gray-400 flex items-center justify-center"
-                      >
-                        <MoreVertical className="w-3.5 h-3.5" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-48">
-                      <DropdownMenuItem onClick={() => void copyLine("Tên KH", customer.name)}>
-                        Sao chép tên
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() =>
-                          navigate(`/admin/risk-customers?q=${encodeURIComponent(customer.name)}`)
-                        }
-                      >
-                        Tìm trong danh sách
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                    <span className="text-[10px] font-semibold text-indigo-600 whitespace-nowrap">
+                      {actionLabel}
+                    </span>
+                    <button
+                      type="button"
+                      className="w-7 h-7 rounded-lg hover:bg-indigo-50 text-gray-400 hover:text-indigo-600 flex items-center justify-center transition-colors ml-1"
+                      title="Gửi email"
+                      onClick={() => openMailtoCustomer(customer.name)}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="w-7 h-7 rounded-lg hover:bg-gray-100 text-gray-400 flex items-center justify-center"
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-48">
+                        <DropdownMenuItem onClick={() => void copyLine("Tên KH", customer.name)}>
+                          Sao chép tên
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            navigate(
+                              `/admin/risk-customers?q=${encodeURIComponent(customer.name)}`
+                            )
+                          }
+                        >
+                          Phân tích chi tiết
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            dispatchCopilotPrefill(
+                              `Phân tích rủi ro khách hàng ${customer.name} (mã ${customer.customer_id}).`
+                            )
+                          }}
+                        >
+                          Hỏi AI Copilot
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
-              </div>
-            </div>
-          ))}
-        </div>
+              )
+            })}
+          </div>
+        </>
       )}
     </div>
   )

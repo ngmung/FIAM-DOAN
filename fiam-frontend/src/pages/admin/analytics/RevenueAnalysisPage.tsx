@@ -113,11 +113,6 @@ export default function RevenueAnalysisPage() {
     return `${(sum / trend.length).toFixed(1)} tỷ`
   }, [trend])
 
-  const avgMonthlyTrendPct = useMemo(
-    () => (trend?.length ? scaleHalfCompare(trend) : null),
-    [trend]
-  )
-
   const overdueInfo = useMemo(
     () => (trend?.length ? overdueVsEarlyHalf(trend) : null),
     [trend]
@@ -135,32 +130,9 @@ export default function RevenueAnalysisPage() {
     return "—"
   }, [kpi, kpiLoad, trend])
 
-  const ytdTrendLine = useMemo(() => {
-    if (scaleDeltaPct != null) {
-      const sign = scaleDeltaPct >= 0 ? "↑" : "↓"
-      return `${sign} ${Math.abs(scaleDeltaPct).toFixed(1)}% so với 6 tháng trước`
-    }
-    if (kpi) return `↑ ${Math.abs(kpi.revenue.trend).toFixed(1)}% so với kỳ trước`
-    return undefined
-  }, [kpi, scaleDeltaPct])
-
-  const avgTrendLine = useMemo(() => {
-    if (avgMonthlyTrendPct != null) {
-      const sign = avgMonthlyTrendPct >= 0 ? "↑" : "↓"
-      return `${sign} ${Math.abs(avgMonthlyTrendPct).toFixed(1)}% so với 6 tháng trước`
-    }
-    if (kpi) return `↑ ${Math.abs(kpi.debt.trend).toFixed(1)}% so với kỳ trước (proxy)`
-    return undefined
-  }, [kpi, avgMonthlyTrendPct])
-
-  const overdueTrendLine = useMemo(() => {
-    if (overdueInfo) {
-      const d = overdueInfo.deltaVsEarlyAvg
-      const sign = d >= 0 ? "↑" : "↓"
-      return `${sign} ${Math.abs(d).toFixed(1)} điểm % so với 6 tháng trước`
-    }
-    return undefined
-  }, [overdueInfo])
+  const ytdTrendLine = "Tổng hợp từ dữ liệu năm 2025"
+  const avgTrendLine = "Tính trên các tháng có dữ liệu trong năm 2025"
+  const overdueTrendLine = "Tính trên dữ liệu công nợ năm 2025"
 
   const topShare = useMemo(() => {
     const top = topRisk?.[0]
@@ -188,33 +160,39 @@ export default function RevenueAnalysisPage() {
     ) {
       const up = momRevPct >= 0
       const lateUp = overdueInfo.deltaVsEarlyAvg > 0.5
-      return `Doanh thu ${up ? "tăng" : "giảm"} mạnh trong tháng mới nhất (~${Math.abs(momRevPct).toFixed(0)}% MoM) nhưng tỷ lệ nợ quá hạn ${lateUp ? "cũng tăng lên " : "ở mức "}${overdueInfo.last.toFixed(0)}%. Cần theo dõi nhóm khách hàng nhóm C.`
+      return `Doanh thu tháng gần nhất ${up ? "tăng" : "giảm"} ~${Math.abs(momRevPct).toFixed(0)}% so với tháng liền trước trong năm 2025. Tỷ lệ nợ quá hạn ${lateUp ? "cũng tăng lên " : "ở mức "}${overdueInfo.last.toFixed(0)}% — cần theo dõi nhóm khách hàng nhóm C.`
     }
     return (
       insight?.root_cause ||
       insight?.main_message ||
       (overdueInfo != null
-        ? `Tỷ lệ quá hạn ~${overdueInfo.last.toFixed(1)}% trên chuỗi ${months} tháng — ưu tiên giám sát nhóm C.`
+        ? `Tỷ lệ quá hạn ~${overdueInfo.last.toFixed(1)}% trong ${months} tháng gần nhất — ưu tiên giám sát nhóm C.`
         : "Đồng bộ mart để nhận insight định kỳ từ API.")
     )
   }, [momRevPct, overdueInfo, insight, months])
 
   const aiPanelBullets = useMemo(() => {
     const lines: string[] = []
+    if (scaleDeltaPct != null) {
+      const dir = scaleDeltaPct >= 0 ? "cao hơn" : "thấp hơn"
+      lines.push(
+        `Các tháng cuối kỳ ${dir} các tháng đầu kỳ khoảng ${Math.abs(scaleDeltaPct).toFixed(1)}% trong phạm vi dữ liệu đang chọn.`
+      )
+    }
     if (momRevPct != null && Number.isFinite(momRevPct)) {
       lines.push(
-        `Doanh thu tháng gần nhất ${momRevPct >= 0 ? "tăng" : "giảm"} ${Math.abs(momRevPct).toFixed(1)}% MoM.`
+        `Doanh thu tháng gần nhất ${momRevPct >= 0 ? "tăng" : "giảm"} ${Math.abs(momRevPct).toFixed(1)}% so với tháng liền trước trong năm 2025.`
       )
     }
     if (overdueInfo) {
       const dir = overdueInfo.deltaVsEarlyAvg > 0 ? "tăng" : "giảm"
-      lines.push(`Tỷ lệ quá hạn ${overdueInfo.last.toFixed(1)}% — ${dir} so với nửa đầu kỳ.`)
+      lines.push(`Tỷ lệ quá hạn ${overdueInfo.last.toFixed(1)}% — ${dir} giữa nửa đầu và nửa cuối năm 2025.`)
     }
     if (topShare.name && topShare.pct) {
-      lines.push(`${topShare.name} chiếm ${topShare.pct} doanh thu — cần theo dõi ưu tiên.`)
+      lines.push(`${topShare.name} chiếm ${topShare.pct} doanh thu trong năm 2025 — cần theo dõi ưu tiên.`)
     }
     return lines
-  }, [momRevPct, overdueInfo, topShare])
+  }, [scaleDeltaPct, momRevPct, overdueInfo, topShare])
 
   const tooltipCustomers = topRisk?.map((c) => ({ name: c.name, total_debt: c.total_debt })) ?? []
 
@@ -252,7 +230,7 @@ export default function RevenueAnalysisPage() {
             label="Doanh thu YTD"
             value={ytdDisplay}
             trend={ytdTrendLine}
-            trendTone={scaleDeltaPct == null ? "neutral" : scaleDeltaPct >= 0 ? "up-good" : "up-bad"}
+            trendTone="neutral"
             icon={TrendingUp}
             iconColor="violet"
             iconSide="left"
@@ -261,7 +239,7 @@ export default function RevenueAnalysisPage() {
             label="Doanh thu TB / tháng"
             value={avgMonthlyStr}
             trend={avgTrendLine}
-            trendTone={avgMonthlyTrendPct == null ? "neutral" : avgMonthlyTrendPct >= 0 ? "up-good" : "up-bad"}
+            trendTone="neutral"
             icon={Wallet}
             iconColor="sky"
             iconSide="left"
@@ -270,7 +248,7 @@ export default function RevenueAnalysisPage() {
             label="Tỷ lệ quá hạn"
             value={overdueInfo != null ? `${overdueInfo.last.toFixed(1)}%` : "—"}
             trend={overdueTrendLine}
-            trendTone="up-bad"
+            trendTone="neutral"
             icon={AlertTriangle}
             iconColor="rose"
             iconSide="left"

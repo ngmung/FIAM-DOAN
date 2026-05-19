@@ -128,7 +128,7 @@ export default function ActivityTimelineCard({ limit = 12 }: { limit?: number })
           </div>
           <div>
             <h3 className="text-sm font-bold text-gray-900">Event intelligence timeline</h3>
-            <p className="text-[11px] text-gray-400">Dòng sự kiện theo mart & AI</p>
+            <p className="text-[11px] text-gray-400">Dòng sự kiện theo dữ liệu cập nhật gần nhất</p>
           </div>
         </div>
 

@@ -183,7 +183,7 @@ primaryIcon: ListChecks,
             </h3>
             <p className="text-[11px] text-gray-400">
               {command
-                ? "Danh sách hành động do AI đề xuất dựa trên dữ liệu rủi ro"
+                ? "Hành động ưu tiên dựa trên dữ liệu rủi ro"
                 : "3 hành động quan trọng nhất hôm nay"}
             </p>
           </div>

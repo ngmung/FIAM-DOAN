@@ -51,7 +51,7 @@ export default function RiskExplainPanel({ highlightCustomerId, className }: Pro
         <div>
           <h3 className="text-sm font-semibold text-gray-900">Yếu tố rủi ro chính</h3>
           <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-            So sánh nhóm cần ưu tiên với nhóm ổn định trên mart — hỗ trợ quyết định thu hồi.
+            So sánh nhóm cần ưu tiên với nhóm ổn định — hỗ trợ quyết định thu hồi.
           </p>
         </div>
       </div>
@@ -114,8 +114,7 @@ export default function RiskExplainPanel({ highlightCustomerId, className }: Pro
           </div>
         ) : highlightCustomerId ? (
           <p className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
-            Không tìm thấy khách <code className="text-[11px]">{highlightCustomerId}</code> trong mart mới
-            nhất.
+            Không tìm thấy khách <code className="text-[11px]">{highlightCustomerId}</code> trong dữ liệu gần nhất.
           </p>
         ) : null}
       </div>

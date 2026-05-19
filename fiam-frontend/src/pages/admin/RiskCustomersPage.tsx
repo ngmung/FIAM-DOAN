@@ -34,7 +34,6 @@ import { cn } from "@/lib/utils"
 import {
   useAlerts,
   useCustomerDirectory,
-  useKPI,
   usePatchReceivableState,
   useReminderCalendar,
   useTasks,
@@ -167,7 +166,6 @@ export default function RiskCustomersPage() {
   }, [searchParams])
 
   const { data: dir, isPending: dirP, isError: dirErr, error: dirError } = useCustomerDirectory()
-  const { data: kpi } = useKPI()
   const { data: alerts = [], isPending: alP } = useAlerts(12)
   const { data: tasks = [], isPending: tP } = useTasks(8)
   const { data: cal } = useReminderCalendar(mondayISO())
@@ -263,22 +261,6 @@ export default function RiskCustomersPage() {
     return Math.round(s / customers.length)
   }, [customers])
 
-  const avgScoreTrendPct = useMemo(() => {
-    let num = 0; let den = 0
-    for (const c of customers) {
-      const t = c.risk_trend_7
-      if (t && t.length >= 2) { den += 1; num += t[t.length - 1] - t[0] }
-    }
-    if (!den) return 0
-    return Math.round(num / den)
-  }, [customers])
-
-  const highRiskSparkDelta = useMemo(() => {
-    const sp = kpi?.high_risk_count.sparkline
-    if (!sp || sp.length < 2) return 0
-    return sp[sp.length - 1] - sp[sp.length - 2]
-  }, [kpi])
-
   const distribution = useMemo(() => {
     const buckets = [
       { id: "crit", label: "Rất cao (85–100)", min: 85, max: 101, color: "#dc2626", count: 0 },
@@ -301,8 +283,6 @@ export default function RiskCustomersPage() {
     value: d.count,
     color: d.color,
   }))
-
-  const totalDebtTrend = kpi?.debt?.trend ?? 0
 
   return (
     <ErpWorkbenchShell
@@ -346,9 +326,7 @@ export default function RiskCustomersPage() {
             title="KH rủi ro cao"
             value={dirP ? "…" : String(kpis?.ai_high_risk.count ?? 0)}
             sub={
-              highRiskSparkDelta !== 0
-                ? `${highRiskSparkDelta > 0 ? "↑" : "↓"} ${Math.abs(highRiskSparkDelta)} so với kỳ mart trước`
-                : "Theo /dashboard/kpi"
+              "Khách hàng có AI Risk Score ≥ 70"
             }
             tone="rose"
             icon={Flame}
@@ -356,11 +334,7 @@ export default function RiskCustomersPage() {
           <KpiCard
             title="Điểm rủi ro TB"
             value={dirP ? "…" : String(avgScore)}
-            sub={
-              avgScoreTrendPct !== 0
-                ? `${avgScoreTrendPct > 0 ? "↑" : "↓"} ${Math.abs(avgScoreTrendPct)} điểm TB (7 kỳ mart)`
-                : "Trung bình điểm trên danh mục"
-            }
+            sub="Điểm rủi ro trung bình toàn danh mục"
             tone="rose"
             icon={Sparkles}
             extra={<MiniAvgSpark customers={customers} />}
@@ -368,11 +342,7 @@ export default function RiskCustomersPage() {
           <KpiCard
             title="Nợ quá hạn"
             value={dirP ? "…" : kpis?.total_debt.label ?? "—"}
-            sub={
-              totalDebtTrend !== 0
-                ? `${totalDebtTrend > 0 ? "↑" : "↓"} ${Math.abs(totalDebtTrend).toFixed(1)}% (KPI debt trend)`
-                : (kpis?.total_debt.delta_label ?? "Theo mart")
-            }
+            sub="Tổng dư nợ overdue hiện tại"
             tone="violet"
             icon={AlertTriangle}
           />
@@ -386,7 +356,7 @@ export default function RiskCustomersPage() {
           <KpiCard
             title="Dự báo vỡ nợ >85%"
             value={dirP ? "…" : String(counts.high_default)}
-            sub="risk_probability ≥ 85% (mart)"
+            sub="Khách hàng có xác suất vỡ nợ cao"
             tone="amber"
             icon={Bot}
           />

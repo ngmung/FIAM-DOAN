@@ -1,43 +1,11 @@
-# Core
-pandas==2.2.0
-numpy==1.26.4
-pyarrow==15.0.0
+# ── FIAM — unified requirements (local dev / CI) ─────────────────────────────
+# Docker build KHÔNG dùng file này — dùng từng layer riêng để tối ưu cache:
+#   requirements.core.txt  → Layer 1: flask, requests, filelock, bcrypt, test
+#   requirements.data.txt  → Layer 2: pandas, numpy, pyspark, mlflow, scikit-learn
+#   requirements.ai.txt    → Layer 3: openai, anthropic (optional cloud LLM)
+#
+# Local dev: pip install -r requirements.txt  (cài tất cả một lần)
 
-# Spark — must match bitnami/spark:3.4 cluster version in docker-compose.enterprise.yml
-pyspark==3.4.3
-
-# ML
-scikit-learn==1.4.0
-xgboost==2.0.3
-shap==0.44.0
-prophet==1.1.5
-
-# MLflow
-mlflow==2.11.0
-
-# API
-flask==3.0.2
-flask-cors==4.0.0
-gunicorn==21.2.0
-mysql-connector-python==8.4.0
-bcrypt==4.2.0
-
-# Utils
-python-dotenv==1.0.1
-requests==2.31.0
-filelock==3.14.0
-
-# AI Copilot LLM backends (dùng khi COPILOT_MODE=openai hoặc claude)
-openai>=1.0
-anthropic>=0.25
-
-# Dashboard
-streamlit==1.32.0
-plotly==5.19.0
-
-# Test/CI
-pytest==8.3.3
-pytest-cov==5.0.0
-pytest-mock==3.14.0
-ruff==0.6.0
-openpyxl==3.1.2
+-r requirements.core.txt
+-r requirements.data.txt
+-r requirements.ai.txt

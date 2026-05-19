@@ -104,6 +104,23 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   )
 }
 
+// ─── helpers ─────────────────────────────────────────────────────────────────
+function _formatSource(source: string): string {
+  if (source.startsWith("ollama:")) return source.replace("ollama:", "")
+  if (source.startsWith("openai:")) return source.replace("openai:", "")
+  if (source.startsWith("claude:")) return "Claude"
+  if (source.startsWith("fallback:")) return "fallback"
+  if (source.startsWith("Local Risk Engine")) return "mart"
+  return source
+}
+
+/** Phát hiện câu hỏi về KH rủi ro THẤP để ẩn card top-risk mặc định */
+const LOW_RISK_KW = ["thấp nhất", "ít nhất", "an toàn nhất", "an toàn", "lowest", "ít rủi ro"] as const
+function isLowRiskQuestion(question: string): boolean {
+  const q = question.toLowerCase()
+  return LOW_RISK_KW.some((kw) => q.includes(kw))
+}
+
 // ─── AiBubble ─────────────────────────────────────────────────────────────────
 function AiBubble({
   msg,
@@ -163,7 +180,7 @@ function AiBubble({
         {msg.loading && (
           <div className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl rounded-tl-sm bg-gradient-to-br from-violet-50 to-sky-50/50 border border-violet-100/80 text-sm text-gray-600 shadow-sm">
             <Loader2 className="w-4 h-4 text-violet-500 animate-spin flex-shrink-0" />
-            <span>AI đang phân tích dữ liệu mart…</span>
+            <span>AI đang phân tích dữ liệu…</span>
           </div>
         )}
 
@@ -178,13 +195,13 @@ function AiBubble({
         {/* response */}
         {!msg.loading && !msg.error && msg.response && (
           <div className="rounded-2xl rounded-tl-sm bg-gradient-to-br from-violet-50/90 via-white to-sky-50/40 border border-violet-100/80 p-4 shadow-sm space-y-3 shadow-[inset_0_1px_0_0_rgba(255,255,255,.7)]">
-            {/* top risk card */}
-            {topRiskName && topRiskScore !== undefined && (
+            {/* top risk card — ẩn khi user hỏi về KH rủi ro THẤP */}
+            {!isLowRiskQuestion(msg.question) && topRiskName && topRiskScore !== undefined && (
               <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
-                <SectionTitle>Khách hàng rủi ro nhất (mart)</SectionTitle>
+                <SectionTitle>Khách hàng rủi ro nhất</SectionTitle>
                 <p className="text-sm font-bold text-gray-900 leading-snug">{topRiskName}</p>
                 <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                  RISK SCORE {topRiskScore}/100
+                  ĐIỂM RỦI RO {topRiskScore}/100
                 </div>
                 <div className="mt-2.5 grid gap-1.5 text-xs text-gray-700">
                   <p className="font-semibold text-gray-900 flex items-center gap-1">
@@ -203,6 +220,24 @@ function AiBubble({
               </div>
             )}
 
+            {/* low risk card — chỉ hiển thị khi user hỏi về KH an toàn/rủi ro thấp */}
+            {isLowRiskQuestion(msg.question) && (msg.response?.items?.length ?? 0) > 0 && (
+              <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
+                <SectionTitle>Khách hàng rủi ro thấp nhất</SectionTitle>
+                <p className="text-[11px] text-slate-500 mb-2">Điểm càng thấp càng an toàn · sắp xếp tăng dần</p>
+                <ul className="space-y-1.5">
+                  {msg.response!.items.map((item, idx) => (
+                    <li key={idx} className="flex items-start justify-between gap-3 text-xs">
+                      <span className="text-gray-700 flex-1">{item.label}</span>
+                      <span className="font-semibold text-emerald-700 flex-shrink-0 tabular-nums">
+                        {item.value}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* AI answer */}
             <div className="rounded-lg border border-white/80 bg-white/70 p-3 shadow-sm">
               <SectionTitle>
@@ -210,7 +245,7 @@ function AiBubble({
                   Phân tích · khuyến nghị từ AI
                   {msg.response.source && (
                     <span className="text-[9px] font-normal text-violet-500 normal-case tracking-normal">
-                      ({msg.response.source.startsWith("claude") ? "Claude" : msg.response.source})
+                      ({_formatSource(msg.response.source)})
                     </span>
                   )}
                 </span>
@@ -218,7 +253,8 @@ function AiBubble({
               <div className="text-sm text-gray-800 whitespace-pre-line leading-relaxed">
                 {msg.response.answer}
               </div>
-              {msg.response.items.length > 0 && (
+              {/* Ẩn "Số liệu liên quan" khi LOW_RISK vì items đã hiển thị trong card riêng bên trên */}
+              {!isLowRiskQuestion(msg.question) && (msg.response.items?.length ?? 0) > 0 && (
                 <div className="mt-3 pt-3 border-t border-violet-100/80">
                   <p className="text-[11px] font-semibold text-gray-900 flex items-center gap-1 mb-2">
                     <ListChecks className="w-3.5 h-3.5 text-violet-600" />
@@ -319,7 +355,7 @@ function AiBubble({
                   size="xs"
                   className="text-[11px] normal-case tracking-normal font-medium"
                 >
-                  Xem top risk
+                  Xem khách hàng rủi ro
                 </Button>
               </Link>
             </div>
@@ -361,7 +397,7 @@ export default function AICopilotBox({
   const top = topRisk?.[0]
   const companyHint = selectedCompanyName ? `Công ty: ${selectedCompanyName} · ` : ""
   const scopeHint = useMemo(
-    () => `${companyHint}phạm vi năm ${year} & mart mới nhất`,
+    () => `${companyHint}phạm vi năm ${year}`,
     [companyHint, year]
   )
 
@@ -375,20 +411,20 @@ export default function AICopilotBox({
   const roleSuggestedQuestions = useMemo(() => {
     return mode === "admin"
       ? [
-          "Tổng quan công nợ toàn công ty hiện tại?",
-          "Khách hàng nào đang tạo rủi ro lớn nhất?",
-          "Tôi nên giao việc gì cho kế toán hôm nay?",
+          "Doanh thu tháng tới là bao nhiêu?",
+          "Khách hàng nào có điểm rủi ro cao nhất?",
+          "Dư nợ rủi ro cao hiện tại là bao nhiêu?",
           "Cảnh báo nào cần xử lý gấp?",
-          "Dự báo dòng tiền 30 ngày tới?",
+          "Nhóm ngành nào có dư nợ rủi ro cao?",
           "Nhóm khách hàng nào cần hạn chế bán chịu?",
         ]
       : [
-          "Hôm nay tôi nên xử lý khách hàng nào trước?",
-          "Khách hàng nào quá hạn cần gọi ngay?",
-          "Tôi nên gửi email nhắc nợ cho ai?",
-          "Việc nào đang quá hạn hoặc sắp đến hạn?",
-          "Dự báo dòng tiền 30 ngày tới?",
-          "Hành động tiếp theo nên làm là gì?",
+          "Khách hàng nào cần ưu tiên xử lý rủi ro hôm nay?",
+          "Nhóm ngành nào đang có điểm rủi ro tăng?",
+          "Doanh thu bị ảnh hưởng nhiều nhất ở đâu?",
+          "Dự báo doanh thu 30 ngày tới?",
+          "Khách hàng nào ảnh hưởng doanh thu nhiều nhất?",
+          "Hành động AI đề xuất tiếp theo là gì?",
         ]
   }, [mode])
 
@@ -455,7 +491,7 @@ export default function AICopilotBox({
           link: { to: "/admin/actions/tasks", label: "Xem việc cần làm" },
         }),
       onError: () =>
-        addToast({ type: "error", title: "Không tạo được việc thu hồi.", subtitle: "Kiểm tra đăng nhập và dữ liệu mart." }),
+        addToast({ type: "error", title: "Không tạo được việc thu hồi.", subtitle: "Kiểm tra đăng nhập và dữ liệu." }),
     })
   }
 
@@ -496,6 +532,15 @@ export default function AICopilotBox({
   const hasMessages = messages.length > 0
   const isAnyPending = messages.some((m) => m.loading)
 
+  // Model name extracted from last successful response source (e.g. "ollama:qwen2.5-coder:3b")
+  const activeModel = useMemo(() => {
+    const last = [...messages].reverse().find((m) => m.response?.source)
+    const src = last?.response?.source ?? ""
+    if (src.startsWith("ollama:")) return src.replace("ollama:", "")
+    if (src.startsWith("openai:")) return src.replace("openai:", "")
+    return ""
+  }, [messages])
+
   return (
     <div id="ai-copilot" className="space-y-4 scroll-mt-24 w-full min-w-0">
       {showContextBar ? <AiContextBar scopeHint={scopeHint} /> : null}
@@ -507,16 +552,21 @@ export default function AICopilotBox({
             <Sparkles className="w-4 h-4 text-white" />
           </div>
           <div className="flex-1 min-w-0">
-            <h3 className="text-sm font-bold text-slate-900 tracking-tight leading-none flex items-center gap-1.5">
+            <h3 className="text-sm font-bold text-slate-900 tracking-tight leading-none flex items-center gap-1.5 flex-wrap">
               AI Copilot
               {useLLM && (
                 <span className="text-[9px] font-bold bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded-full">
-                  LLM
+                  Local LLM
+                </span>
+              )}
+              {useLLM && activeModel && (
+                <span className="text-[9px] font-normal text-slate-400 tracking-normal">
+                  · {activeModel}
                 </span>
               )}
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              Hỏi về công nợ, rủi ro, hành động ưu tiên
+              Phân tích rủi ro · Dự báo doanh thu · Phân tích AI
             </p>
           </div>
           {hasMessages && (
@@ -545,8 +595,8 @@ export default function AICopilotBox({
             <div className="rounded-xl border border-dashed border-violet-200/70 bg-violet-50/30 px-4 py-5 text-center">
               <Bot className="w-8 h-8 text-violet-300 mx-auto mb-2" />
               <p className="text-sm text-slate-500">
-                Đặt câu hỏi để AI phân tích công nợ, rủi ro và đề xuất hành động
-                dựa trên dữ liệu mart.
+                Đặt câu hỏi để AI phân tích rủi ro khách hàng, dự báo doanh thu
+                và đề xuất hành động dựa trên dữ liệu thực tế.
               </p>
             </div>
           )}
@@ -593,7 +643,7 @@ export default function AICopilotBox({
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && !isAnyPending && handleSubmit()}
                 disabled={isAnyPending}
-                placeholder="Hỏi về công nợ, rủi ro, quá hạn hoặc tên khách hàng cụ thể…"
+                placeholder="Hỏi AI về rủi ro khách hàng hoặc dự báo doanh thu…"
                 className="w-full pl-4 pr-12 py-3 text-sm bg-slate-50/90 border border-slate-200/90 rounded-xl focus:outline-none focus:bg-white focus:border-violet-400 focus:ring-4 focus:ring-violet-500/10 transition-all disabled:opacity-50 placeholder:text-slate-400"
               />
               <button

@@ -286,20 +286,19 @@ export default function AnalyticsRiskPage() {
                                   <li>
                                     •{" "}
                                     {c.hint ||
-                                      "Tỷ lệ thanh toán thấp hơn trung bình nhóm an toàn (mart)."}
+                                      "Tỷ lệ thanh toán thấp hơn trung bình nhóm an toàn."}
                                   </li>
-                                  <li>• Tuổi nợ trung bình ước tính: {45 + (c.risk_score % 40)} ngày.</li>
                                 </ul>
                               </div>
                               <div className="rounded-lg border border-violet-100 bg-white p-3">
                                 <h4 className="flex items-center gap-1.5 text-xs font-bold text-violet-800 uppercase tracking-wide">
                                   <Sparkles className="size-3.5" />
-                                  AI khuyến nghị
+                                  Hành động ưu tiên
                                 </h4>
                                 <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs text-gray-700">
                                   <li>Ưu tiên liên hệ trực tiếp trong 24–48h.</li>
                                   <li>Rà soát hạn mức và điều khoản thanh toán.</li>
-                                  <li>Theo dõi tuần cho tới khi dòng tiền cải thiện.</li>
+                                  <li>Theo dõi sát cho đến khi dư nợ quá hạn giảm.</li>
                                 </ul>
                               </div>
                               <div className="rounded-lg border border-gray-200 bg-white p-3 space-y-2">

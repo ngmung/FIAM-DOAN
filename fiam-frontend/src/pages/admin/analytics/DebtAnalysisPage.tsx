@@ -4,8 +4,6 @@ import {
   Bot,
   Loader2,
   Receipt,
-  TrendingDown,
-  TrendingUp,
 } from "lucide-react"
 import { ErpWorkbenchShell } from "@/components/layout/ErpWorkbenchShell"
 import { AnalysisToolbar } from "@/components/analytics/AnalysisToolbar"
@@ -39,27 +37,6 @@ function fmtVndFromOutstanding(vnd: number) {
   return `${Math.round(vnd).toLocaleString("vi-VN")}`
 }
 
-function trendText(pct: number, suffix: string) {
-  const up = pct >= 0
-  return `${up ? "↑" : "↓"} ${Math.abs(pct).toFixed(1)}% ${suffix}`
-}
-
-function TrendFoot({ pct, invert }: { pct: number; invert?: boolean }) {
-  const up = pct >= 0
-  const good = invert ? !up : up
-  const Icon = up ? TrendingUp : TrendingDown
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-0.5 text-xs font-semibold",
-        good ? "text-emerald-600" : "text-rose-600"
-      )}
-    >
-      <Icon className="size-3.5" />
-      {trendText(pct, "so với kỳ trước (mart)")}
-    </span>
-  )
-}
 
 function riskGroupLetter(rl: string) {
   const u = (rl || "").toUpperCase()
@@ -201,8 +178,7 @@ export default function DebtAnalysisPage() {
 
   const dateRangeLabel = useMemo(() => {
     if (!meta?.latest_month) return null
-    const prev = meta.prev_month ? ` · so sánh ${meta.prev_month}` : ""
-    return `Mart mới nhất: ${meta.latest_month}${prev}`
+    return `Dữ liệu năm 2025 · Mart: ${meta.latest_month}`
   }, [meta])
 
   const tableRows = useMemo(() => customers.slice(0, 80), [customers])
@@ -253,77 +229,42 @@ export default function DebtAnalysisPage() {
           <AnalyticsKpiTile
             label="TỔNG CÔNG NỢ (AR)"
             value={loadingBlock && !kpis ? "…" : fmtBillion(kpis?.total_ar_billion ?? 0)}
-            trend={
-              kpis != null ? <TrendFoot pct={kpis.total_ar_trend_pct} invert /> : undefined
-            }
+            trend={kpis != null ? "Tổng dư nợ khách hàng hiện tại" : undefined}
             trendTone="neutral"
             footnote="Tổng dư nợ snapshot khách (sales − payment, mart)"
           />
           <AnalyticsKpiTile
             label="OVERDUE &gt; 90 NGÀY (ƯỚC)"
             value={loadingBlock && !kpis ? "…" : fmtBillion(kpis?.overdue_90_plus_billion ?? 0)}
-            trend={
-              kpis != null ? <TrendFoot pct={kpis.overdue_90_trend_pct} invert /> : undefined
-            }
+            trend={kpis != null ? "Khoản nợ overdue cần theo dõi" : undefined}
             trendTone="neutral"
             footnote="KH có tuổi nợ ≥ 90d (aging v2 hoặc months_no_payment×30)"
           />
           <AnalyticsKpiTile
             label="THU HỒI TUẦN NÀY"
             value={loadingBlock && !kpis ? "…" : fmtBillion(kpis?.recovery_week_billion ?? 0)}
-            trend={
-              kpis != null ? (
-                <TrendFoot pct={kpis.recovery_week_trend_pct} />
-              ) : undefined
-            }
+            trend={kpis != null ? "Thanh toán ghi nhận gần nhất" : undefined}
             trendTone="neutral"
             footnote="Chênh thanh toán tháng gần nhất × 7/30"
           />
           <AnalyticsKpiTile
             label="AI HIGH RISK"
-            value={
-              loadingBlock && !kpis ? "…" : `${kpis?.ai_high_risk_count ?? 0} khách`
-            }
-            trend={
-              kpis != null ? (
-                <span
-                  className={cn(
-                    kpis.ai_high_risk_delta > 0
-                      ? "text-rose-600"
-                      : kpis.ai_high_risk_delta < 0
-                        ? "text-emerald-600"
-                        : "text-gray-600"
-                  )}
-                >
-                  {kpis.ai_high_risk_delta !== 0
-                    ? `${kpis.ai_high_risk_delta > 0 ? "↑" : "↓"} ${Math.abs(
-                        kpis.ai_high_risk_delta
-                      )} khách vs tháng mart trước`
-                    : "Ổn định so với tháng trước"}
-                </span>
-              ) : undefined
-            }
-            footnote="Risk score &gt; 70 (mart)"
+            value={loadingBlock && !kpis ? "…" : `${kpis?.ai_high_risk_count ?? 0} khách`}
+            trend={kpis != null ? "Khách hàng risk score > 70" : undefined}
+            trendTone="neutral"
+            footnote="Risk score &gt; 70"
           />
           <AnalyticsKpiTile
             label="QUÁ SLA (DƯ NỢ)"
             value={loadingBlock && !kpis ? "…" : fmtBillion(kpis?.sla_debt_billion ?? 0)}
-            trend={
-              kpis != null
-                ? `${kpis.sla_customers} khách khớp việc quá hạn (task store)`
-                : undefined
-            }
+            trend={kpis != null ? "Theo workflow follow-up hiện tại" : undefined}
             trendTone="neutral"
             footnote="Đồng bộ reminder / task"
           />
           <AnalyticsKpiTile
             label="DỰ BÁO THU HỒI (30 NGÀY)"
             value={loadingBlock && !kpis ? "…" : fmtBillion(kpis?.forecast_30d_billion ?? 0)}
-            trend={
-              kpis != null
-                ? `AI confidence: ${kpis.forecast_confidence}% (lịch sử thanh toán)`
-                : undefined
-            }
+            trend={kpis != null ? "Ước tính khả năng thu hồi từ lịch sử thanh toán" : undefined}
             trendTone="neutral"
             footnote="Giống /dashboard/cashflow-forecast"
           />

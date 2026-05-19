@@ -1,4 +1,3 @@
-import { useMemo } from "react"
 import { Link } from "react-router-dom"
 import {
   ClipboardList,
@@ -22,25 +21,14 @@ import AiContextBar from "@/components/dashboard/AiContextBar"
 import { useKPI, useTopRisk } from "@/hooks/useDashboard"
 import { useTenantStatus } from "@/hooks/useTenantStatus"
 import { useAuthStore } from "@/stores/authStore"
-import { DASHBOARD_PRIMARY_YEAR, getComparisonMode } from "@/config/dashboardDataScope"
+import { DASHBOARD_PRIMARY_YEAR } from "@/config/dashboardDataScope"
 
-/** Dashboard “Hôm nay kế toán cần làm gì?” — workspace thu hồi & vận hành công nợ. */
+/** Dashboard "Hôm nay kế toán cần làm gì?" — workspace thu hồi & vận hành công nợ. */
 export default function AccountantWorkspaceHome() {
   const user = useAuthStore((s) => s.user)
   const tenantQuery = useTenantStatus(true)
   const { data: kpi, isPending: kpiPending } = useKPI()
   const { data: topRisk5 } = useTopRisk(5)
-
-  const comparisonMode = getComparisonMode()
-  const debtCompare =
-    comparisonMode === "yoy" ? "so với cùng kỳ 2025" : "so với kỳ liền trước"
-
-  const highRiskDelta = useMemo(() => {
-    if (!kpi) return 0
-    const sp = kpi.high_risk_count.sparkline
-    if (!sp || sp.length < 2) return 0
-    return Math.round(sp[sp.length - 1] - sp[sp.length - 2])
-  }, [kpi])
 
   if (tenantQuery.isLoading) {
     return (
@@ -91,7 +79,7 @@ export default function AccountantWorkspaceHome() {
       <div className="w-full max-w-none min-w-0 space-y-4">
         <AiContextBar
           className="rounded-xl border border-teal-100 bg-teal-50/50 px-3 py-2"
-          scopeHint={`Phạm vi mart năm ${DASHBOARD_PRIMARY_YEAR} — tập trung xử lý thu hồi trong ngày.`}
+          scopeHint={`Phạm vi năm ${DASHBOARD_PRIMARY_YEAR} — tập trung xử lý thu hồi trong ngày.`}
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -107,9 +95,7 @@ export default function AccountantWorkspaceHome() {
                 iconColor="violet"
                 label="Công nợ phải thu"
                 value={String(kpi.debt.value)}
-                trendValue={kpi.debt.trend}
-                trendLabel={debtCompare}
-                positiveIsGood={false}
+                trendSubtext="Tổng hợp từ dữ liệu cập nhật gần nhất"
                 sparklineData={kpi.debt.sparkline}
               />
               <KPICard
@@ -117,10 +103,7 @@ export default function AccountantWorkspaceHome() {
                 iconColor="amber"
                 label="Tỷ lệ quá hạn"
                 value={String(kpi.overdue_rate.value)}
-                trendValue={kpi.overdue_rate.trend}
-                trendMode="ppt"
-                trendLabel={debtCompare}
-                positiveIsGood={false}
+                trendSubtext="AI phân tích tỷ lệ công nợ quá hạn"
                 sparklineData={kpi.overdue_rate.sparkline}
               />
               <KPICard
@@ -128,11 +111,7 @@ export default function AccountantWorkspaceHome() {
                 iconColor="rose"
                 label="KH rủi ro cao"
                 value={String(kpi.high_risk_count.value)}
-                trendValue={kpi.high_risk_count.trend}
-                trendMode="count_delta"
-                countDelta={highRiskDelta}
-                trendLabel={debtCompare}
-                positiveIsGood={false}
+                trendSubtext="Khách hàng có AI Risk Score ≥ 70"
                 sparklineData={kpi.high_risk_count.sparkline}
               />
               <KPICard
@@ -140,9 +119,7 @@ export default function AccountantWorkspaceHome() {
                 iconColor="sky"
                 label="Dự phòng / tổn thất (EL)"
                 value={String(kpi.expected_loss.value)}
-                trendValue={kpi.expected_loss.trend}
-                trendLabel={debtCompare}
-                positiveIsGood={false}
+                trendSubtext="Ước tính tổn thất kỳ vọng từ AI"
                 sparklineData={kpi.expected_loss.sparkline}
               />
             </>

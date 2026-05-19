@@ -78,12 +78,12 @@ export default function CashflowForecast({
                 Dự báo ngắn hạn 30 ngày tới
               </h3>
               <p className="text-xs text-gray-500 mt-1">
-                Thực tế (tháng liền trước) so với dự báo và dải tin cậy.
+                Lịch sử thu hồi (tháng liền trước) so với dự báo và dải tin cậy.
               </p>
             </>
           ) : (
             <h3 className="text-xs font-semibold text-gray-800 uppercase tracking-wide">
-              Dự báo dòng tiền 30 ngày
+              Dự báo doanh thu 30 ngày
             </h3>
           )}
         </div>
@@ -104,7 +104,7 @@ export default function CashflowForecast({
               isEmb ? "text-xs font-semibold text-gray-800 uppercase tracking-wide" : "text-base font-semibold text-gray-900"
             }
           >
-            Dự báo dòng tiền
+            Dự báo doanh thu
           </h3>
         </div>
         <div className={`flex items-center justify-center ${hChart} text-sm text-rose-500`}>
@@ -135,13 +135,13 @@ export default function CashflowForecast({
         <div>
           {isEmb ? (
             <h3 className="text-xs font-semibold text-gray-800 uppercase tracking-wide">
-              Dự báo dòng tiền 30 ngày
+              Dự báo doanh thu 30 ngày
             </h3>
           ) : (
             <>
               <h3 className="text-base font-semibold text-gray-900">Dự báo ngắn hạn 30 ngày tới</h3>
               <p className="text-xs text-gray-500 mt-1 max-w-md">
-                Đường xanh: cộng dồn ước lượng từ tháng liền trước. Tím: dự báo; vùng mờ: phạm vi tin
+                Đường xanh: lịch sử thu hồi tháng liền trước. Tím: dự báo; vùng mờ: phạm vi tin
                 cậy; nét gạch: baseline tuyến tính theo trung bình ngày.
               </p>
             </>
@@ -156,7 +156,7 @@ export default function CashflowForecast({
 
       {!isEmb ? (
         <div className="mb-3">
-          <div className="text-xs text-gray-500 mb-1">Dòng tiền dự kiến (cả giai đoạn)</div>
+          <div className="text-xs text-gray-500 mb-1">Doanh thu dự kiến (cả giai đoạn)</div>
           <div className="text-2xl font-bold text-gray-900">{totalBillion.toFixed(2)} tỷ</div>
           {forecast.baseline_monthly_billion != null && forecast.baseline_monthly_billion > 0 ? (
             <p className="text-[11px] text-gray-500 mt-1">
@@ -212,7 +212,7 @@ export default function CashflowForecast({
               <Line
                 type="monotone"
                 dataKey="actual"
-                name="Thực tế (ước lượng)"
+                name="Lịch sử thu hồi"
                 stroke="#0ea5e9"
                 strokeWidth={2}
                 dot={{ r: 2 }}

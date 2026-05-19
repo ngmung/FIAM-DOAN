@@ -29,6 +29,8 @@ services:
     volumes:
       - db_data:/var/lib/mysql
       - ./sql/fiam_schema_FULL.sql:/docker-entrypoint-initdb.d/01_fiam_schema.sql:ro
+    ports:
+      - "3307:3306"          # MySQL Workbench: 127.0.0.1:3307
     networks:
       - fiam-net
     healthcheck:
@@ -196,10 +198,43 @@ services:
           memory: 768M
 
   # ──────────────────────────────────────────────────────────────────────────
+  # OLLAMA — Local LLM server (AI Copilot backend, offline)
+  # API:  http://localhost:11434  (từ host)
+  #       http://ollama:11434     (từ các container khác)
+  #
+  # Sau khi stack up, pull model một lần:
+  #   docker exec fiam_ollama ollama pull qwen2.5-coder:3b
+  # ──────────────────────────────────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: fiam_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - fiam-net
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:11434/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4096M
+        reservations:
+          memory: 2048M
+
+  # ──────────────────────────────────────────────────────────────────────────
   # BACKEND API — FastAPI / Flask
   # Accessible: http://localhost:5000
   # Connects to MLflow at:    http://mlflow-server:5000  (internal Docker DNS)
   # Connects to Spark at:     spark://spark-master:7077  (internal Docker DNS)
+  # Connects to Ollama at:    http://ollama:11434         (internal Docker DNS)
   # ──────────────────────────────────────────────────────────────────────────
   api:
     build: .
@@ -219,6 +254,10 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow-server:5000
       # Spark — used by ETL jobs submitted from this API
       SPARK_MASTER_URL:    spark://spark-master:7077
+      # Ollama — dùng Docker DNS service name, ghi đè .env nếu có
+      OLLAMA_BASE_URL:     http://ollama:11434
+      COPILOT_MODE:        ${COPILOT_MODE:-ollama}
+      OLLAMA_MODEL:        ${OLLAMA_MODEL:-qwen2.5-coder:3b}
     ports:
       - "5000:5000"
     volumes:
@@ -232,6 +271,8 @@ services:
       mlflow-server:
         condition: service_started
       spark-master:
+        condition: service_started
+      ollama:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c",
@@ -263,8 +304,7 @@ services:
       - "5173:5173"
     command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
     environment:
-      VITE_API_URL:     http://localhost:5000
-      VITE_MLFLOW_URL:  http://localhost:5001
+      VITE_PROXY_TARGET: http://api:5000
     networks:
       - fiam-net
     depends_on:
@@ -304,3 +344,6 @@ volumes:
 
   spark_logs:
     name: fiam_spark_logs
+
+  ollama_data:
+    name: fiam_ollama_data

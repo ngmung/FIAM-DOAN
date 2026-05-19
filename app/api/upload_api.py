@@ -31,6 +31,7 @@ from tenant_workspace import (
     read_tenant_record,
     sync_tenant_record_from_disk,
     write_tenant_record,
+    _write_without_lock,
     _status_lock_path,
 )
 from filelock import FileLock
@@ -331,7 +332,7 @@ def _mark_etl_running(company_id: str, running: bool) -> None:
                 pipe["uploaded"] = True
                 pipe["validated"] = True
                 pipe["mapped"] = True
-            write_tenant_record(company_id, rec)  # re-entrant lock — ok
+            _write_without_lock(company_id, rec)  # không re-acquire lock
     except Exception as ex:
         print(f"[upload/tenant/etl_running] {ex}")
 

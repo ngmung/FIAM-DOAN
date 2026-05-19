@@ -1,0 +1,12 @@
+# ── Layer 3: AI / LLM cloud backends (optional) ──────────────────────────────
+# COPILOT_MODE=ollama → không cần gói nào ở đây (dùng requests đã có ở core).
+# COPILOT_MODE=openai → cần openai
+# COPILOT_MODE=claude → cần anthropic
+#
+# Để ở layer cuối cùng để không invalidate cache layer data khi update AI libs.
+
+# OpenAI (legacy — chỉ khi COPILOT_MODE=openai)
+openai>=1.0
+
+# Anthropic Claude (chỉ khi COPILOT_MODE=claude)
+anthropic>=0.25

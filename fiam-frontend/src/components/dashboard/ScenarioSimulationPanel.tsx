@@ -130,7 +130,7 @@ export default function ScenarioSimulationPanel({ showContextBar = false }: { sh
   const comparisonRows = useMemo(() => {
     if (!result) return []
     const presetKeys = ["conservative", "moderate", "aggressive"] as const
-    const rows = presetKeys.map((k) => ({
+    const rows: { key: TabKey; label: string; cf: number; delta: number; recovery: number }[] = presetKeys.map((k) => ({
       key: k,
       label: TABS.find(t => t.key === k)!.label,
       cf: result.presets[k].cashflow_30d_billion,
@@ -149,7 +149,7 @@ export default function ScenarioSimulationPanel({ showContextBar = false }: { sh
 
   return (
     <div className="space-y-3">
-      {showContextBar ? <AiContextBar scopeHint="simulation what-if trên mart hiện có" /> : null}
+      {showContextBar ? <AiContextBar scopeHint="simulation what-if trên dữ liệu hiện có" /> : null}
 
       <div className="rounded-xl border border-gray-200 bg-white overflow-hidden max-w-6xl shadow-sm">
         {/* Header */}

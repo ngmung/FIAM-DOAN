@@ -36,7 +36,7 @@ from services.workspace_company_resolve import (
     fetch_user_company_memberships,
 )
 from company_paths import get_company_path, get_project_root, set_tenant_tax_for_request
-from tenant_workspace import ensure_company_workspace, get_tenant_api_payload
+from tenant_workspace import ensure_company_workspace, get_tenant_api_payload, get_safe_tenant_payload
 
 try:
     from services.ml_model_service import (
@@ -111,15 +111,6 @@ def _require_auth():
     user = _get_user_from_token(token)
     if not user:
         return None, (jsonify({"ok": False, "message": "Unauthorized"}), 401)
-
-
-def _assert_role(user: dict, *allowed: str):
-    """Return a 403 tuple if the user's role is not in *allowed. SuperAdmin always passes."""
-    role = str(user.get("role") or "")
-    if role == "SuperAdmin" or role in allowed:
-        return None
-    allowed_str = " / ".join(allowed)
-    return jsonify({"ok": False, "message": f"Forbidden — cần quyền: {allowed_str}"}), 403
 
     user = dict(user)
     cid = user.get("company_id")
@@ -206,6 +197,14 @@ def _assert_role(user: dict, *allowed: str):
     return user, None
 
 
+def _assert_role(user: dict, *allowed: str):
+    role = str(user.get("role") or "")
+    if role == "SuperAdmin" or role in allowed:
+        return None
+    allowed_str = " / ".join(allowed)
+    return jsonify({"ok": False, "message": f"Forbidden — cần quyền: {allowed_str}"}), 403
+
+
 def _safe_int(value, default=0):
     try:
         return int(value)
@@ -266,6 +265,82 @@ def _safe_sorted_months_list(df: pd.DataFrame) -> list:
         return sorted(out)
     except TypeError:
         return sorted(out, key=lambda z: str(z))
+
+
+def _detect_dataset_granularity(df: pd.DataFrame) -> dict:
+    """
+    Phát hiện loại dữ liệu mart và quyết định có thể so sánh kỳ trước không.
+
+    period_type values:
+      "unknown"              — không có dữ liệu tháng
+      "monthly_snapshot"     — chỉ 1 tháng duy nhất (chưa đủ để so sánh)
+      "intra_year_timeseries"— >= 2 tháng phân biệt trong cùng 1 năm (time series tháng thực sự)
+      "multi_period"         — tháng trải qua nhiều năm (YoY)
+      "annual_snapshot"      — KHÔNG tự động gán; chỉ khi dữ liệu không có chronology tháng thực
+
+    Quy tắc:
+      0 tháng           → unknown,              can_compare=False
+      1 tháng           → monthly_snapshot,     can_compare=False
+      >= 2 tháng, 1 năm → intra_year_timeseries, can_compare=True  (so tháng[-1] vs tháng[-2])
+      >= 2 tháng, >1 năm → multi_period,        can_compare=True
+    """
+    months = _safe_sorted_months_list(df)
+    n = len(months)
+
+    if n == 0:
+        return {
+            "period_type": "unknown",
+            "distinct_months": 0,
+            "year": None,
+            "latest_month": None,
+            "prev_month": None,
+            "can_compare": False,
+            "insufficient_data": True,
+        }
+
+    def _year(m: str) -> int | None:
+        try:
+            return int(str(m)[:4])
+        except Exception:
+            return None
+
+    if n == 1:
+        return {
+            "period_type": "monthly_snapshot",
+            "distinct_months": 1,
+            "year": _year(months[0]),
+            "latest_month": months[0],
+            "prev_month": None,
+            "can_compare": False,
+            "insufficient_data": True,
+        }
+
+    # n >= 2 — luôn có prev_month hợp lệ
+    years: set[int] = {y for m in months if (y := _year(m)) is not None}
+
+    if len(years) == 1:
+        # Nhiều tháng trong cùng 1 năm → time series tháng nội năm
+        year_val = list(years)[0]
+        return {
+            "period_type": "intra_year_timeseries",
+            "distinct_months": n,
+            "year": year_val,
+            "latest_month": months[-1],
+            "prev_month": months[-2],
+            "can_compare": True,
+            "insufficient_data": False,
+        }
+
+    # Trải nhiều năm → multi_period (YoY)
+    return {
+        "period_type": "multi_period",
+        "distinct_months": n,
+        "year": None,
+        "latest_month": months[-1],
+        "prev_month": months[-2],
+        "can_compare": True,
+        "insufficient_data": False,
+    }
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1426,8 +1501,14 @@ def get_tenant_status():
     if not cid:
         return jsonify({"ok": False, "message": "User không thuộc công ty"}), 403
 
-    ensure_company_workspace(str(cid))
-    payload = get_tenant_api_payload(str(cid))
+    try:
+        ensure_company_workspace(str(cid))
+    except Exception:
+        pass
+
+    payload = get_safe_tenant_payload(str(cid))
+    if payload.get("tenant_status") == "ACTIVE":
+        print(f"[ai_command_center] mart available — {cid}")
     return jsonify({"ok": True, "data": payload})
 
 
@@ -1486,11 +1567,16 @@ def get_kpi():
     trend_high_risk = 0.0
     trend_loss = 0.0
 
+    gran = _detect_dataset_granularity(df)
+    can_compare = gran["can_compare"]  # False với annual_snapshot / monthly_snapshot
+    m_last_kpi = gran["latest_month"]
+    m_prev_kpi = gran["prev_month"]
+
     if "month" in df.columns:
         if "total_sales" in df.columns:
             ms = df.groupby("month")["total_sales"].sum().sort_index().tail(7)
             monthly_sales = [round(float(v) / 1e9, 2) for v in ms.values]
-            if len(ms) >= 2:
+            if can_compare and len(ms) >= 2:
                 trend_revenue = _calc_trend(float(ms.iloc[-1]), float(ms.iloc[-2]))
 
         if "collection_gap" in df.columns:
@@ -1498,7 +1584,7 @@ def get_kpi():
                 lambda x: max(x.sum(), 0)
             ).sort_index().tail(7)
             monthly_debt = [round(float(v) / 1e9, 2) for v in md.values]
-            if len(md) >= 2:
+            if can_compare and len(md) >= 2:
                 trend_debt = _calc_trend(float(md.iloc[-1]), float(md.iloc[-2]))
 
         if "total_sales" in df.columns and "collection_gap" in df.columns:
@@ -1510,7 +1596,7 @@ def get_kpi():
             tmp["cg_pos"] = tmp["cg"].clip(lower=0)
             tmp["rate"] = (tmp["cg_pos"] / tmp["cum_ts"].replace(0, 1) * 100).clip(lower=0, upper=100)
             monthly_overdue_rate = [round(float(v), 1) for v in tmp["rate"].values]
-            if len(tmp) >= 2:
+            if can_compare and len(tmp) >= 2:
                 trend_overdue = round(
                     float(tmp["rate"].iloc[-1]) - float(tmp["rate"].iloc[-2]), 1
                 )
@@ -1518,7 +1604,7 @@ def get_kpi():
         if "risk_score_100" in df.columns:
             mhr = df[df["risk_score_100"] > 70].groupby("month").size().sort_index().tail(7)
             monthly_high_risk = [int(v) for v in mhr.values]
-            if len(mhr) >= 2:
+            if can_compare and len(mhr) >= 2:
                 trend_high_risk = _calc_trend(float(mhr.iloc[-1]), float(mhr.iloc[-2]))
 
         if "risk_probability" in df.columns and "collection_gap" in df.columns:
@@ -1526,7 +1612,7 @@ def get_kpi():
             df_tmp["loss"] = df_tmp["collection_gap"].clip(lower=0) * df_tmp["risk_probability"]
             mel = df_tmp.groupby("month")["loss"].sum().sort_index().tail(7)
             monthly_expected_loss = [round(float(v) / 1e6, 0) for v in mel.values]
-            if len(mel) >= 2:
+            if can_compare and len(mel) >= 2:
                 trend_loss = _calc_trend(float(mel.iloc[-1]), float(mel.iloc[-2]))
 
     return jsonify({
@@ -1557,7 +1643,15 @@ def get_kpi():
                 "trend": trend_loss,
                 "sparkline": monthly_expected_loss,
             },
-        }
+        },
+        "meta": {
+            "latest_month": m_last_kpi,
+            "prev_month": m_prev_kpi,
+            "period_type": gran["period_type"],
+            "year": gran["year"],
+            "can_compare": can_compare,
+            "insufficient_data": gran["insufficient_data"],
+        },
     })
 
 
@@ -1790,12 +1884,13 @@ def get_receivables_overview():
             sla_n += 1
             sla_debt_vnd += outst
 
-    months_sorted = _safe_sorted_months_list(df)
-    m_last = months_sorted[-1] if months_sorted else None
-    m_prev = months_sorted[-2] if len(months_sorted) > 1 else None
+    gran_ar = _detect_dataset_granularity(df)
+    can_compare_ar = gran_ar["can_compare"]
+    m_last = gran_ar["latest_month"]
+    m_prev = gran_ar["prev_month"]  # None khi annual_snapshot
 
     ar_trend = 0.0
-    if "collection_gap" in df.columns and m_last is not None and m_prev is not None:
+    if can_compare_ar and "collection_gap" in df.columns and m_last is not None and m_prev is not None:
         g_last = _finite_num(
             float(pd.to_numeric(df[df["month"] == m_last]["collection_gap"], errors="coerce").sum()),
             0.0,
@@ -1807,7 +1902,7 @@ def get_receivables_overview():
         ar_trend = _calc_trend(max(g_last, 0), max(g_prev, 0))
 
     over90_prev_vnd = 0.0
-    if m_prev is not None:
+    if can_compare_ar and m_prev is not None:
         subp = df[df["month"] == m_prev].copy()
         for _, row in subp.iterrows():
             gap_raw = pd.to_numeric(row.get("collection_gap"), errors="coerce")
@@ -1818,7 +1913,7 @@ def get_receivables_overview():
             d = _ar_aging_days_for_row(row, cid, {}, use_enrich=False)
             if d > 90:
                 over90_prev_vnd += gap
-    over90_trend = _calc_trend(overdue_90_vnd, over90_prev_vnd) if over90_prev_vnd > 0 else 0.0
+    over90_trend = _calc_trend(overdue_90_vnd, over90_prev_vnd) if (can_compare_ar and over90_prev_vnd > 0) else 0.0
 
     _, week_now, _, rec_pct, _ = _recovery_week_metrics(df)
     week_now = _finite_num(week_now, 0.0)
@@ -1829,10 +1924,10 @@ def get_receivables_overview():
 
     high_now = int((latest["risk_score_100"] > 70).sum())
     high_prev = 0
-    if m_prev is not None and "risk_score_100" in df.columns:
+    if can_compare_ar and m_prev is not None and "risk_score_100" in df.columns:
         subp = df[df["month"] == m_prev].drop_duplicates("customer_id", keep="last")
         high_prev = int((pd.to_numeric(subp["risk_score_100"], errors="coerce").fillna(0) > 70).sum())
-    high_delta = int(high_now - high_prev)
+    high_delta = int(high_now - high_prev) if can_compare_ar else 0
 
     aging_stack = _ar_build_aging_stack_monthly(df, aging_by_cid, months_limit=months_limit)
     aging_insight = _ar_aging_insight_vn(aging_stack)
@@ -1866,6 +1961,9 @@ def get_receivables_overview():
             "meta": {
                 "latest_month": str(m_last) if m_last is not None else None,
                 "prev_month": str(m_prev) if m_prev is not None else None,
+                "period_type": gran_ar["period_type"],
+                "year": gran_ar["year"],
+                "can_compare": can_compare_ar,
                 "customer_count": cust_n,
                 "handler_version": "receivables-overview-20260207",
             },
@@ -2002,7 +2100,53 @@ def get_alerts():
     level_order = {"Cao": 0, "Trung bình": 1, "Thấp": 2}
     alerts.sort(key=lambda a: level_order.get(a["level"], 99))
 
+    # Merge backend-persisted statuses
+    try:
+        from services.alert_status_service import load_alert_statuses
+        statuses = load_alert_statuses(user["company_id"])
+        for a in alerts:
+            s = statuses.get(a["id"], {})
+            a["status"] = s.get("status", "pending")
+            a["resolved_at"] = s.get("resolved_at")
+    except Exception as exc:
+        print(f"[alerts] load_alert_statuses error: {exc}")
+        for a in alerts:
+            a.setdefault("status", "pending")
+            a.setdefault("resolved_at", None)
+
     return jsonify({"ok": True, "data": alerts[:limit]})
+@dashboard_bp.route("/alerts/<alert_id>/status", methods=["PATCH"])
+def patch_alert_status(alert_id: str):
+    """Cập nhật trạng thái xử lý của một alert và đồng bộ sang activity-timeline."""
+    user, err = _require_auth()
+    if err:
+        return err
+    cid = user.get("company_id")
+    if not cid:
+        return jsonify({"ok": False, "message": "User không thuộc công ty"}), 403
+
+    body = request.get_json(force=True, silent=True) or {}
+    status = str(body.get("status", "done")).strip()
+    if status not in ("pending", "processing", "done"):
+        return jsonify({"ok": False, "message": "status phải là pending|processing|done"}), 400
+
+    resolved_at = body.get("resolved_at")
+    try:
+        from services.alert_status_service import save_alert_status
+        rec = save_alert_status(str(cid), alert_id, status, resolved_at)
+        print(f"[alert_status] {cid}/{alert_id} → {status}")
+    except Exception as exc:
+        print(f"[alert_status] save error: {exc}")
+        from datetime import timezone
+        rec = {
+            "status": status,
+            "resolved_at": resolved_at,
+            "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        }
+
+    return jsonify({"ok": True, "data": {"alert_id": alert_id, **rec}})
+
+
 @dashboard_bp.route("/risk-customers", methods=["GET"])
 def get_risk_customers():
     user, err = _require_auth()
@@ -3929,6 +4073,170 @@ def get_cashflow_forecast():
                        f"đường thực tế ước lượng từ thanh toán tháng liền trước.",
         }
     })
+
+
+# ═══════════════════════════════════════════════════════════
+# ENDPOINT 8b: Revenue Forecast  GET /revenue-forecast
+# ═══════════════════════════════════════════════════════════
+@dashboard_bp.route("/revenue-forecast", methods=["GET"])
+def get_revenue_forecast():
+    """Dự báo doanh thu 30 ngày — fallback qua nhiều cột doanh thu."""
+    user, err = _require_auth()
+    if err:
+        return err
+
+    _SALES_CANDIDATE_COLS = [
+        "total_sales", "total_payment", "revenue",
+        "sales", "total_revenue", "amount",
+    ]
+
+    def _make_empty(msg: str = "Chưa đủ dữ liệu doanh thu để dự báo.") -> dict:
+        return {
+            "total_billion": 0,
+            "projected_revenue_30d": 0,
+            "confidence": None,
+            "delta_pct": 0.0,
+            "points": [],
+            "historical_points": [],
+            "baseline_monthly_billion": 0,
+            "baseline_daily_billion": 0,
+            "message": msg,
+            "summary": msg,
+            "comparison_period_label": None,
+            "period_type": "unknown",
+            "can_compare": False,
+        }
+
+    try:
+        df = load_dashboard_csv(user["company_id"], user.get("role"))
+
+        if df.empty or "month" not in df.columns:
+            return jsonify({"ok": True, "data": _make_empty()})
+
+        sales_col = next(
+            (c for c in _SALES_CANDIDATE_COLS if c in df.columns),
+            None,
+        )
+        if not sales_col:
+            return jsonify({"ok": True, "data": _make_empty(
+                f"Không tìm thấy cột doanh thu. Các cột hiện có: {list(df.columns)[:10]}"
+            )})
+
+        monthly_sales = df.groupby("month")[sales_col].sum().sort_index()
+        gran_fc = _detect_dataset_granularity(df)
+
+        if len(monthly_sales) < 2:
+            return jsonify({
+                "ok": True,
+                "data": {
+                    **_make_empty("Cần ít nhất 2 tháng dữ liệu để dự báo doanh thu."),
+                    "period_type": gran_fc["period_type"],
+                    "can_compare": gran_fc["can_compare"],
+                },
+            })
+
+        recent_n = min(3, len(monthly_sales))
+        avg_monthly = float(monthly_sales.tail(recent_n).mean())
+        daily_inflow = avg_monthly / 30
+
+        if len(monthly_sales) >= 3:
+            last_3 = monthly_sales.tail(3)
+            mean_v = float(last_3.mean())
+            std_v = float(last_3.std())
+            cv = std_v / mean_v if mean_v > 0 else 0
+            confidence = max(60, min(95, 95 - cv * 70))
+        else:
+            confidence = 70.0
+
+        delta_pct = 0.0
+        comparison_period_label = None
+        if gran_fc["can_compare"]:
+            prev_window = monthly_sales.iloc[:-1].tail(recent_n)
+            prev_avg = float(prev_window.mean()) if len(prev_window) > 0 else avg_monthly
+            delta_pct = round((avg_monthly - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
+            cur_months = list(monthly_sales.tail(recent_n).index)
+            prev_months = list(prev_window.index)
+            if cur_months and prev_months:
+                comparison_period_label = (
+                    f"trung bình {recent_n} tháng "
+                    f"{prev_months[0]} → {prev_months[-1]}"
+                )
+
+        days = [1, 5, 10, 15, 20, 25, 30]
+        prev_total = float(monthly_sales.iloc[-2])
+        prev_daily = prev_total / 30 if prev_total else daily_inflow
+
+        historical_points = []
+        for d in days:
+            c = prev_daily * d * (1.01 if d >= 20 else 1.0)
+            historical_points.append({
+                "day": f"Thực tế · ngày {d}",
+                "segment": "actual",
+                "day_index": d,
+                "value_billion": round(c / 1e9, 2),
+            })
+
+        band_pct = max(0.06, min(0.28, (100.0 - confidence) / 100.0 * 0.35))
+        points = []
+        for d in days:
+            cumulative = daily_inflow * d * (1.02 if d >= 20 else 1.0)
+            v_b = round(cumulative / 1e9, 2)
+            points.append({
+                "day": f"Dự báo · ngày {d}",
+                "segment": "forecast",
+                "day_index": d,
+                "value_billion": v_b,
+                "upper_billion": round(v_b * (1 + band_pct), 2),
+                "lower_billion": round(max(0.0, v_b * (1 - band_pct)), 2),
+            })
+
+        col_label = "doanh thu" if sales_col == "total_sales" else "thanh toán"
+        period_type_fc = gran_fc["period_type"]
+        year_fc = gran_fc["year"]
+
+        if period_type_fc in ("monthly_snapshot", "unknown"):
+            forecast_msg = (
+                f"Chưa đủ chuỗi thời gian {col_label} để dự báo chính xác "
+                f"({gran_fc['distinct_months']} tháng phát hiện)."
+            )
+        elif period_type_fc == "intra_year_timeseries" and year_fc:
+            forecast_msg = (
+                f"Dự báo dựa trên chuỗi {col_label} {gran_fc['distinct_months']} tháng "
+                f"trong năm {year_fc} · so sánh rolling {recent_n} tháng."
+            )
+        else:
+            forecast_msg = (
+                f"Dự báo dựa trên trung bình {recent_n} tháng gần nhất từ dữ liệu {col_label}; "
+                f"đường thực tế ước lượng từ tháng liền trước."
+            )
+
+        total_b = round(avg_monthly / 1e9, 2)
+        return jsonify({
+            "ok": True,
+            "data": {
+                "total_billion": total_b,
+                "projected_revenue_30d": total_b,
+                "confidence": round(confidence, 0),
+                "delta_pct": delta_pct,
+                "comparison_period_label": comparison_period_label,
+                "period_type": period_type_fc,
+                "can_compare": gran_fc["can_compare"],
+                "points": points,
+                "historical_points": historical_points,
+                "baseline_monthly_billion": total_b,
+                "baseline_daily_billion": round(daily_inflow / 1e9, 4),
+                "message": forecast_msg,
+                "summary": forecast_msg,
+            },
+        })
+
+    except Exception as exc:
+        import traceback as _tb
+        print(f"[revenue-forecast] EXCEPTION company={user.get('company_id')}: {exc}")
+        _tb.print_exc()
+        return jsonify({"ok": True, "data": _make_empty("Lỗi tải dữ liệu dự báo — xem log server.")})
+
+
 # ═══════════════════════════════════════════════════════════
 # ENDPOINT 9: AI Copilot (Rule-based Q&A)
 # ═══════════════════════════════════════════════════════════
@@ -4367,41 +4675,57 @@ def copilot_ask():
         return _ok(answer, items, has_action=True)
 
     # ════════════════════════════════════════════════════════════════════════
-    # INTENT 10 — Dự báo dòng tiền 30 ngày
+    # INTENT 10a — Dòng tiền (cashflow) — hệ thống chưa hỗ trợ
     # ════════════════════════════════════════════════════════════════════════
-    if _q("dự báo", "dòng tiền", "tháng tới", "30 ngày", "tương lai",
-          "forecast", "tiền về", "thu về", "dự kiến thu", "kỳ tới",
-          "tháng sau", "tuần tới"):
-        monthly_payment = (
-            df.groupby("month")["total_payment"].sum().sort_index()
-            if "total_payment" in df.columns
-            else pd.Series(dtype=float)
+    if _q("dòng tiền", "cashflow", "cash flow"):
+        return _ok(
+            ctx_prefix + "Hiện hệ thống tập trung vào rủi ro công nợ và dự báo doanh thu; chưa có mô hình dự báo dòng tiền riêng.",
+            [],
         )
-        if len(monthly_payment) >= 2:
-            recent_n = min(3, len(monthly_payment))
-            avg = float(monthly_payment.tail(recent_n).mean())
+
+    # ════════════════════════════════════════════════════════════════════════
+    # INTENT 10 — Dự báo doanh thu 30 ngày
+    # ════════════════════════════════════════════════════════════════════════
+    if _q("dự báo", "tháng tới", "30 ngày", "tương lai",
+          "revenue forecast", "dự kiến thu", "kỳ tới",
+          "tháng sau", "tuần tới"):
+        # Ưu tiên total_sales (doanh thu thực); fallback sang total_payment
+        if "total_sales" in df.columns:
+            monthly_revenue = df.groupby("month")["total_sales"].sum().sort_index()
+            revenue_label = "doanh thu"
+        elif "total_payment" in df.columns:
+            monthly_revenue = df.groupby("month")["total_payment"].sum().sort_index()
+            revenue_label = "thanh toán thu hồi"
+        else:
+            monthly_revenue = pd.Series(dtype=float)
+            revenue_label = "doanh thu"
+        if len(monthly_revenue) >= 2:
+            recent_n = min(3, len(monthly_revenue))
+            avg = float(monthly_revenue.tail(recent_n).mean())
             if recent_n >= 3:
-                std = float(monthly_payment.tail(3).std())
+                std = float(monthly_revenue.tail(3).std())
                 cv = std / avg if avg > 0 else 0
                 confidence = max(60, min(95, 95 - cv * 70))
             else:
                 confidence = 70.0
+            prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
+            delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
+            trend_str = f"+{delta_pct}%" if delta_pct > 0 else f"{delta_pct}%"
             items = [
-                {"label": "Dự báo thu tháng tới", "value": _fmt_billion(avg)},
+                {"label": "Dự báo doanh thu tháng tới", "value": _fmt_billion(avg)},
+                {"label": "Tăng/giảm so với kỳ trước", "value": trend_str},
                 {"label": "Số tháng phân tích", "value": f"{recent_n} tháng"},
                 {"label": "Độ tin cậy", "value": f"{confidence:.0f}%"},
-                {"label": "Tổng outstanding còn lại", "value": _fmt_billion(total_outstanding)},
             ]
             answer = (
                 ctx_prefix
-                + f"💰 Dự báo dòng tiền 30 ngày tới: ~{_fmt_billion(avg)}\n\n"
-                f"Phương pháp: Trung bình động {recent_n} tháng gần nhất.\n"
-                f"Độ tin cậy: {confidence:.0f}%\n"
-                f"Lưu ý: Còn {_fmt_billion(total_outstanding)} outstanding chưa thu."
+                + f"📈 Dự báo doanh thu 30 ngày tới: ~{_fmt_billion(avg)}\n\n"
+                f"Nguồn dữ liệu: {revenue_label} ({recent_n} tháng gần nhất)\n"
+                f"So kỳ trước: {trend_str} | Độ tin cậy: {confidence:.0f}%"
             )
             return _ok(answer, items)
         else:
-            return _ok(ctx_prefix + "Chưa đủ dữ liệu nhiều tháng để dự báo dòng tiền.", [])
+            return _ok(ctx_prefix + "Chưa đủ dữ liệu nhiều tháng để dự báo doanh thu.", [])
 
     # ════════════════════════════════════════════════════════════════════════
     # INTENT 11 — Gợi ý / chiến lược giảm nợ
@@ -5154,6 +5478,8 @@ def get_activity_timeline():
                 "kind": "sync",
                 "title": "Đồng bộ mart phân tích",
                 "detail": f"Tệp {p.name}",
+                "is_resolved": True,
+                "status": "active",
             })
         except OSError:
             pass
@@ -5169,6 +5495,8 @@ def get_activity_timeline():
             "kind": "analysis",
             "title": f"Chỉ báo & AI Insight phản ánh tới {mx}",
             "detail": "Command Center dùng bản mart mới nhất.",
+            "is_resolved": True,
+            "status": "active",
         })
 
     if not df.empty and "risk_score_100" in df.columns:
@@ -5181,11 +5509,54 @@ def get_activity_timeline():
             "kind": "risk",
             "title": f"Quét rủi ro: {n_high} khách điểm cao (>70)",
             "detail": "Tính trên bản ghi mới nhất theo khách.",
+            "is_resolved": False,
+            "status": "unresolved",
         })
 
+    # Thêm alert events từ backend status store
+    try:
+        from services.alert_status_service import load_alert_statuses
+        statuses = load_alert_statuses(cid)
+        for alert_id, s in statuses.items():
+            resolved_at_str = s.get("resolved_at")
+            is_done = s.get("status") == "done"
+            try:
+                if resolved_at_str:
+                    resolved_dt = datetime.fromisoformat(resolved_at_str.replace("Z", "+00:00"))
+                    sec_ago = _sync_age_seconds(resolved_dt.replace(tzinfo=None))
+                    rel = _vn_relative_past(sec_ago)
+                    at_str = resolved_at_str
+                else:
+                    at_str = s.get("updated_at") or datetime.now().isoformat()
+                    rel = ""
+                events.append({
+                    "id": f"alert-resolved-{alert_id}",
+                    "at": at_str,
+                    "relative": rel,
+                    "kind": "alert",
+                    "title": "Cảnh báo đã xử lý" if is_done else "Cảnh báo đang xử lý",
+                    "detail": f"Alert {alert_id} — {s.get('status', 'pending')}",
+                    "is_resolved": is_done,
+                    "status": "resolved" if is_done else "processing",
+                    "alert_id": alert_id,
+                })
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"[activity-timeline] alert_statuses error: {exc}")
+
+    # Sort mới nhất trước, gán relative cho event không có
+    events.sort(key=lambda e: e.get("at", ""), reverse=True)
+    for e in events:
+        if not e.get("relative"):
+            try:
+                dt = datetime.fromisoformat(e["at"].replace("Z", "+00:00"))
+                e["relative"] = _vn_relative_past(_sync_age_seconds(dt.replace(tzinfo=None)))
+            except Exception:
+                pass
+
     limit = _safe_int(request.args.get("limit", "12"), 12)
-    events = events[:limit]
-    return jsonify({"ok": True, "data": events})
+    return jsonify({"ok": True, "data": events[:limit]})
 
 
 @dashboard_bp.route("/notifications", methods=["GET"])

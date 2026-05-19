@@ -38,7 +38,7 @@ export default function AgingStackAreaChart({ data, title = "AGING ANALYSIS", in
     return (
       <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
         <h3 className="text-base font-semibold text-gray-900">{title}</h3>
-        <p className="mt-8 text-center text-sm text-gray-500">Chưa có chuỗi tháng trên mart.</p>
+        <p className="mt-8 text-center text-sm text-gray-500">Chưa có chuỗi dữ liệu tháng.</p>
       </div>
     )
   }

@@ -47,7 +47,7 @@ export default function AiContextBar({ scopeHint, className }: AiContextBarProps
           </p>
           <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
             {isPending
-              ? "Đang lấy thông tin mart…"
+              ? "Đang tải dữ liệu…"
               : "Dữ liệu đồng bộ theo API hiện tại của workspace công ty."}
           </p>
         </div>

@@ -4,7 +4,11 @@ import path from 'path'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const proxyTarget = env.VITE_PROXY_TARGET || 'http://127.0.0.1:5000'
+  // process.env takes priority over .env files so Docker-injected VITE_PROXY_TARGET wins
+  const proxyTarget =
+    process.env.VITE_PROXY_TARGET ||
+    env.VITE_PROXY_TARGET ||
+    'http://127.0.0.1:5000'
 
   return {
     plugins: [react()],

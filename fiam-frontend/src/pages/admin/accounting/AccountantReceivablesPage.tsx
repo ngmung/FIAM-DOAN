@@ -300,18 +300,14 @@ export default function AccountantReceivablesPage() {
               tone="slate"
               title="KH có nợ phải thu"
               value={kpis.overdue_customers.count}
-              sub={
-                kpis.overdue_customers.delta_vs_prev_month >= 0
-                  ? `+${kpis.overdue_customers.delta_vs_prev_month} so với snapshot tháng trước (mart)`
-                  : `${kpis.overdue_customers.delta_vs_prev_month} so với tháng trước`
-              }
+              sub="Tổng hợp từ dữ liệu công nợ năm 2025"
             />
             <KpiCard
               icon={Wallet}
               tone="rose"
               title="Tổng dư nợ"
               value={kpis.total_debt.label}
-              sub={`${kpis.total_debt.delta_label} VND vs tháng trước (ước từ collection_gap)`}
+              sub="Ước từ collection_gap trong kỳ (dữ liệu mart)"
             />
             <KpiCard
               icon={AlertTriangle}
@@ -332,11 +328,7 @@ export default function AccountantReceivablesPage() {
               tone="emerald"
               title="Thu hồi (ước tuần)"
               value={kpis.recovery_week.label}
-              sub={
-                kpis.recovery_week.delta_pct >= 0
-                  ? `+${kpis.recovery_week.delta_pct}% vs ước tuần kỳ trước (7/30 × Δ thanh toán)`
-                  : `${kpis.recovery_week.delta_pct}% vs kỳ trước`
-              }
+              sub="Ước từ Δ thanh toán trong kỳ (7/30 × collection_gap)"
             />
           </div>
         ) : isPending ? (

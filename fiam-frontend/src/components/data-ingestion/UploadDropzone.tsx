@@ -12,7 +12,7 @@ export type QueuedFileMeta = {
 
 type Props = {
   inputId: string
-  inputRef: RefObject<HTMLInputElement>
+  inputRef: RefObject<HTMLInputElement | null>
   isDragging: boolean
   primaryDraft: QueuedFileMeta | undefined
   draftCount: number

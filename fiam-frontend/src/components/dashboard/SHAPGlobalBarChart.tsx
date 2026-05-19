@@ -68,7 +68,7 @@ export default function SHAPGlobalBarChart({ data }: { data: SHAPGlobalBar[] }) 
           <LabelList
             dataKey="mean_abs_shap"
             position="right"
-            formatter={(v: number) => v.toFixed(4)}
+            formatter={(v: unknown) => (typeof v === "number" ? v.toFixed(4) : String(v))}
             style={{ fontSize: 9, fill: "#6b7280" }}
           />
           {sorted.map((entry) => (

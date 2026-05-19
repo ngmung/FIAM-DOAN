@@ -147,6 +147,16 @@ export function useCashflowForecast() {
   })
 }
 
+export function useRevenueForecast() {
+  const { ready, sessionKey } = useDashboardSession()
+  return useQuery({
+    queryKey: ["dashboard", "revenue-forecast", sessionKey],
+    queryFn: () => dashboardService.getRevenueForecast(),
+    enabled: ready,
+    ...dashboardQueryOptions,
+  })
+}
+
 export function useAskCopilot() {
   return useMutation({
     mutationFn: (payload: {
@@ -308,6 +318,27 @@ export function useCustomerPayments(
     queryFn: () => dashboardService.getCustomerPayments(id),
     enabled: ready && id.length > 0 && extra,
     ...dashboardQueryOptions,
+  })
+}
+
+export function useUpdateAlertStatus() {
+  const qc = useQueryClient()
+  const { sessionKey } = useDashboardSession()
+  return useMutation({
+    mutationFn: ({
+      alertId,
+      status,
+      resolvedAt,
+    }: {
+      alertId: string
+      status: "pending" | "processing" | "done"
+      resolvedAt?: string
+    }) => dashboardService.patchAlertStatus(alertId, status, resolvedAt),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["dashboard", "alerts", sessionKey] })
+      void qc.invalidateQueries({ queryKey: ["dashboard", "notifications", sessionKey] })
+      void qc.invalidateQueries({ queryKey: ["dashboard", "activity-timeline", sessionKey] })
+    },
   })
 }
 

@@ -1,32 +1,47 @@
 import { BrainCircuit } from "lucide-react"
 import AIInsightPanel from "@/components/dashboard/AIInsightPanel"
-import CashflowForecast from "@/components/dashboard/CashflowForecast"
+import RevenueForecastWidget from "@/components/dashboard/RevenueForecastWidget"
 
-/**
- * Gộp Insight + Dự báo dòng tiền một hàng — giảm chiều cao trang Command Center.
- */
-export default function AIIntelligencePanel() {
+type Props = {
+  /**
+   * "full" (default): 2-col — AIInsightPanel (trái) + RevenueForecastWidget (phải).
+   * "insight-only": chỉ hiển thị AIInsightPanel, không duplicate RevenueForecastWidget
+   *   khi widget đó đã có trên dashboard.
+   */
+  mode?: "full" | "insight-only"
+}
+
+export default function AIIntelligencePanel({ mode = "full" }: Props) {
   return (
-    <div className="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm">
-      <div className="px-4 py-3 border-b border-gray-100 bg-gradient-to-r from-slate-50 via-white to-violet-50/50 flex items-start gap-3">
-        <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-violet-500 to-blue-600 flex items-center justify-center shrink-0">
+    <div className="rounded-2xl border border-gray-100 bg-white overflow-hidden shadow-sm">
+      <div className="px-5 py-4 border-b border-gray-50 bg-gradient-to-r from-indigo-50/60 via-white to-violet-50/40 flex items-start gap-3">
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center shrink-0 shadow-sm">
           <BrainCircuit className="w-4 h-4 text-white" />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-gray-900 tracking-tight">AI Intelligence Panel</h2>
-          <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-            Tóm tắt vận hành từ dữ liệu mart và dự báo dòng tiền 30 ngày (kèm phạm vi tin cậy).
+          <h2 className="text-sm font-semibold text-gray-900 tracking-tight">
+            Trung tâm phân tích AI
+          </h2>
+          <p className="text-[11px] text-gray-400 mt-0.5 leading-relaxed">
+            Phân tích rủi ro khách hàng và dự báo doanh thu 30 ngày từ AI engine.
           </p>
         </div>
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 lg:divide-x divide-gray-100">
-        <div className="p-3 sm:p-4 min-h-0">
+
+      {mode === "insight-only" ? (
+        <div className="p-4 sm:p-5">
           <AIInsightPanel variant="embedded" />
         </div>
-        <div className="p-3 sm:p-4 min-h-0 border-t border-gray-100 lg:border-t-0">
-          <CashflowForecast variant="embedded" chartHeightClass="h-44" />
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 lg:divide-x divide-gray-100">
+          <div className="p-4 sm:p-5 min-h-0">
+            <AIInsightPanel variant="embedded" />
+          </div>
+          <div className="p-4 sm:p-5 min-h-0 border-t border-gray-50 lg:border-t-0">
+            <RevenueForecastWidget variant="embedded" chartHeightClass="h-44" />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

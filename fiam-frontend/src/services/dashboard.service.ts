@@ -16,7 +16,9 @@ import type {
   TaskPatchResult,
   AIInsight,
   CashflowForecastData,
+  RevenueForecastData,
   CopilotResponse,
+  CopilotItem,
   RiskExplainResponse,
   SimulationResponse,
   SimulationInputs,
@@ -47,6 +49,30 @@ function unwrapApi<T>(body: ApiResponse<T>, label: string): T {
     throw new Error(body.message ?? `${label}: thiếu trường data`)
   }
   return body.data
+}
+
+/**
+ * Chuẩn hóa payload copilot về CopilotResponse an toàn.
+ * Hỗ trợ field answer | reply | message | content từ nhiều backend mode.
+ * items và suggested_questions luôn là array.
+ */
+function normalizeCopilotResponse(payload: Record<string, unknown>): CopilotResponse {
+  const answer = String(
+    payload.answer ?? payload.reply ?? payload.message ?? payload.content ?? ""
+  ).trim()
+  const items: CopilotItem[] = Array.isArray(payload.items)
+    ? (payload.items as CopilotItem[])
+    : []
+  const suggested_questions: string[] = Array.isArray(payload.suggested_questions)
+    ? (payload.suggested_questions as string[])
+    : []
+  return {
+    answer,
+    items,
+    has_action:          Boolean(payload.has_action),
+    suggested_questions,
+    source:              payload.source != null ? String(payload.source) : undefined,
+  }
 }
 
 export const dashboardService = {
@@ -267,6 +293,13 @@ export const dashboardService = {
     return unwrapApi(data, "cashflow-forecast")
   },
 
+  async getRevenueForecast(): Promise<RevenueForecastData> {
+    const { data } = await apiClient.get<ApiResponse<RevenueForecastData>>(
+      "/dashboard/revenue-forecast"
+    )
+    return unwrapApi(data, "revenue-forecast")
+  },
+
   async askCopilot(
     question: string,
     context?: { dashboardYear?: number; highRiskCount?: number; debtTrendPct?: number }
@@ -294,7 +327,8 @@ export const dashboardService = {
       companyIds?: string[]
     }
   ): Promise<CopilotResponse> {
-    const { data } = await apiClient.post<ApiResponse<CopilotResponse>>(
+    // timeout 90s — Ollama 3B cần ~45s + backend overhead
+    const { data: raw } = await apiClient.post<unknown>(
       "/dashboard/copilot/ask-v2",
       {
         question,
@@ -302,11 +336,28 @@ export const dashboardService = {
         high_risk_count: context?.highRiskCount,
         debt_trend_pct: context?.debtTrendPct,
         role: context?.role,
-        // Chỉ gửi khi có giá trị để tránh gửi mảng rỗng
         ...(context?.companyIds?.length ? { company_ids: context.companyIds } : {}),
-      }
+      },
+      { timeout: 90_000 },
     )
-    return unwrapApi(data, "copilot/ask-v2")
+
+    console.log("[copilot/ask-v2] raw response:", JSON.stringify(raw).slice(0, 2000))
+
+    const body = (raw ?? {}) as Record<string, unknown>
+
+    // Chỉ throw khi backend trả ok=false — không throw cho HTTP 200 bất kể body
+    if (body.ok === false) {
+      throw new Error(String(body.message ?? "copilot/ask-v2: thất bại"))
+    }
+
+    // Hỗ trợ cả { ok, data: {...} } và flat { answer, ... }
+    const payload = (
+      body.data != null && typeof body.data === "object"
+        ? body.data
+        : body
+    ) as Record<string, unknown>
+
+    return normalizeCopilotResponse(payload)
   },
 
   async getRiskExplain(customerId?: string): Promise<RiskExplainResponse> {
@@ -351,6 +402,17 @@ export const dashboardService = {
       }
     )
     return unwrapApi(data, "simulation")
+  },
+
+  async patchAlertStatus(
+    alertId: string,
+    status: "pending" | "processing" | "done",
+    resolvedAt?: string,
+  ): Promise<void> {
+    await apiClient.patch(`/dashboard/alerts/${alertId}/status`, {
+      status,
+      resolved_at: resolvedAt,
+    })
   },
 
   async getActivityTimeline(limit: number = 12): Promise<TimelineEvent[]> {

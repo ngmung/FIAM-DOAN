@@ -22,9 +22,9 @@ import {
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
-import { PieChart, Pie, Cell, ResponsiveContainer } from "recharts"
+
 import { cn } from "@/lib/utils"
-import { useAlerts, useAIInsight, useCreateCustomTask } from "@/hooks/useDashboard"
+import { useAlerts, useAIInsight, useCreateCustomTask, useUpdateAlertStatus } from "@/hooks/useDashboard"
 import type { AlertItem } from "@/types/dashboard"
 import { Button } from "@/components/ui/button"
 import {
@@ -74,18 +74,10 @@ function deriveSeverity(a: AlertItem): SeverityLevel {
   return "low"
 }
 
-function deriveRiskScore(a: AlertItem): number {
-  const s = deriveSeverity(a)
-  const hash = a.id.split("").reduce((acc, c) => acc + c.charCodeAt(0), 0)
-  if (s === "critical") return 85 + (hash % 15)
-  if (s === "high") return 65 + (hash % 20)
-  if (s === "medium") return 35 + (hash % 30)
-  return 10 + (hash % 25)
-}
 
 const severityConfig = {
   critical: {
-    label: "Critical",
+    label: "Nghiêm trọng",
     badge: "bg-rose-100 text-rose-700 border border-rose-200",
     glyph: "bg-rose-500",
     rowHover: "hover:bg-rose-50/30",
@@ -96,7 +88,7 @@ const severityConfig = {
     kpiBorder: "border-rose-100",
   },
   high: {
-    label: "High",
+    label: "Cao",
     badge: "bg-orange-100 text-orange-700 border border-orange-200",
     glyph: "bg-orange-500",
     rowHover: "hover:bg-orange-50/30",
@@ -107,7 +99,7 @@ const severityConfig = {
     kpiBorder: "border-orange-100",
   },
   medium: {
-    label: "Medium",
+    label: "Trung bình",
     badge: "bg-amber-100 text-amber-700 border border-amber-200",
     glyph: "bg-amber-400",
     rowHover: "hover:bg-amber-50/30",
@@ -118,7 +110,7 @@ const severityConfig = {
     kpiBorder: "border-amber-100",
   },
   low: {
-    label: "Low",
+    label: "Thấp",
     badge: "bg-slate-100 text-slate-600 border border-slate-200",
     glyph: "bg-slate-400",
     rowHover: "hover:bg-slate-50/30",
@@ -156,37 +148,6 @@ function parsePeriodKey(timeField: string): string | null {
   return m ? m[1] : null
 }
 
-// ─── DonutScore ──────────────────────────────────────────────────────────────
-function DonutScore({ score, severity }: { score: number; severity: SeverityLevel }) {
-  const cfg = severityConfig[severity]
-  const data = [{ v: score }, { v: 100 - score }]
-  return (
-    <div className="relative w-20 h-20 flex-shrink-0">
-      <ResponsiveContainer width="100%" height="100%">
-        <PieChart>
-          <Pie
-            data={data}
-            dataKey="v"
-            cx="50%"
-            cy="50%"
-            innerRadius="62%"
-            outerRadius="82%"
-            startAngle={90}
-            endAngle={-270}
-            strokeWidth={0}
-          >
-            <Cell fill={cfg.donutColor} />
-            <Cell fill="#f1f5f9" />
-          </Pie>
-        </PieChart>
-      </ResponsiveContainer>
-      <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-        <span className={cn("text-lg font-bold tabular-nums leading-none", cfg.scoreColor)}>{score}</span>
-        <span className="text-[9px] text-slate-400 font-medium uppercase tracking-wide">risk</span>
-      </div>
-    </div>
-  )
-}
 
 // ─── KpiCard ─────────────────────────────────────────────────────────────────
 function KpiCard({
@@ -237,7 +198,6 @@ function AlertDetailPanel({
   const Icon = style.Icon
   const sev = deriveSeverity(alert)
   const cfg = severityConfig[sev]
-  const score = deriveRiskScore(alert)
   const entity = extractEntity(alert.title)
   const [showNote, setShowNote] = useState(false)
   const [note, setNote] = useState("")
@@ -272,12 +232,11 @@ function AlertDetailPanel({
           <p className="text-sm font-semibold text-gray-900 leading-snug">{alert.title}</p>
         </div>
 
-        {/* donut + meta */}
-        <div className="rounded-xl bg-gradient-to-br from-slate-50 to-violet-50/30 border border-slate-100 p-3 flex items-center gap-4">
-          <DonutScore score={score} severity={sev} />
-          <div className="flex-1 grid grid-cols-1 gap-1.5 text-xs">
+        {/* meta */}
+        <div className="rounded-xl bg-gradient-to-br from-slate-50 to-violet-50/30 border border-slate-100 p-3">
+          <div className="grid grid-cols-1 gap-1.5 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-gray-500">Severity</span>
+              <span className="text-gray-500">Mức độ</span>
               <span className={cn("font-bold px-2 py-0.5 rounded-full text-[11px]", cfg.badge)}>{cfg.label}</span>
             </div>
             <div className="flex items-center justify-between">
@@ -454,6 +413,7 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
   const { data: alerts, isLoading, isPending, isError } = useAlerts(limit)
   const { data: insight } = useAIInsight()
   const createTask = useCreateCustomTask()
+  const updateAlertStatus = useUpdateAlertStatus()
 
   const [tab, setTab] = useState<AlertTab>("all")
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all")
@@ -462,17 +422,35 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
   const [statusMap, setStatusMap] = useState<Record<string, AlertProcessStatus>>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
+  // Seed localStorage từ backend status khi alerts load xong
   useEffect(() => {
-    setStatusMap(loadAlertStatuses())
-  }, [])
+    const local = loadAlertStatuses()
+    if (!alerts?.length) {
+      setStatusMap(local)
+      return
+    }
+    const merged = { ...local }
+    for (const a of alerts) {
+      if (a.status && a.status !== "pending") {
+        merged[a.id] = a.status as AlertProcessStatus
+      }
+    }
+    setStatusMap(merged)
+  }, [alerts])
 
-  const setStatus = useCallback((id: string, s: AlertProcessStatus) => {
-    setStatusMap((prev) => {
-      const next = { ...prev, [id]: s }
-      saveAlertStatuses(next)
-      return next
-    })
-  }, [])
+  const setStatus = useCallback(
+    (id: string, s: AlertProcessStatus) => {
+      // Optimistic update localStorage ngay lập tức
+      setStatusMap((prev) => {
+        const next = { ...prev, [id]: s }
+        saveAlertStatuses(next)
+        return next
+      })
+      // Sync lên backend — invalidate alerts + timeline + notifications
+      updateAlertStatus.mutate({ alertId: id, status: s })
+    },
+    [updateAlertStatus],
+  )
 
   const handleCreateTask = useCallback(
     (title: string) => {
@@ -634,28 +612,28 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
     },
     {
       id: "critical",
-      label: "Critical",
+      label: "Nghiêm trọng",
       count: tabCounts.critical,
       active: severityFilter === "critical",
       onSelect: () => { setTab("all"); setSeverityFilter("critical") },
     },
     {
       id: "high",
-      label: "High",
+      label: "Cao",
       count: tabCounts.high,
       active: severityFilter === "high",
       onSelect: () => { setTab("all"); setSeverityFilter("high") },
     },
     {
       id: "medium",
-      label: "Medium",
+      label: "Trung bình",
       count: tabCounts.medium,
       active: severityFilter === "medium",
       onSelect: () => { setTab("all"); setSeverityFilter("medium") },
     },
     {
       id: "low",
-      label: "Low",
+      label: "Thấp",
       count: tabCounts.low,
       active: severityFilter === "low",
       onSelect: () => { setTab("all"); setSeverityFilter("low") },
@@ -681,14 +659,14 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
           borderColor="border-violet-100"
         />
         <KpiCard
-          label="Critical"
+          label="Nghiêm trọng"
           value={kpiCounts.critical}
           icon={AlertCircle}
           accentBg={severityConfig.critical.kpiAccent}
           borderColor={severityConfig.critical.kpiBorder}
         />
         <KpiCard
-          label="High"
+          label="Mức cao"
           value={kpiCounts.high}
           icon={AlertTriangle}
           accentBg={severityConfig.high.kpiAccent}
@@ -738,17 +716,17 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
           <div className="px-4 py-2.5 flex flex-wrap gap-3 border-b border-gray-100 bg-gray-50/60">
             <label className="flex items-center gap-2 text-[11px] font-medium text-gray-600">
               <BarChart2 className="w-3.5 h-3.5 text-gray-400" />
-              Severity
+              Mức độ
               <select
                 className="border border-gray-200 rounded-lg px-2 py-1 text-xs bg-white min-w-[120px]"
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
               >
                 <option value="all">Tất cả</option>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
+                <option value="critical">Nghiêm trọng</option>
+                <option value="high">Cao</option>
+                <option value="medium">Trung bình</option>
+                <option value="low">Thấp</option>
               </select>
             </label>
             <label className="flex items-center gap-2 text-[11px] font-medium text-gray-600">
@@ -814,12 +792,10 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10">
                   <tr className="text-left text-[11px] font-semibold uppercase text-gray-500 border-b border-gray-100 bg-gray-50/90 backdrop-blur-sm">
-                    <th className="px-4 py-2.5 w-28">Severity</th>
+                    <th className="px-4 py-2.5 w-28">Mức độ</th>
                     <th className="px-4 py-2.5">Nội dung</th>
                     <th className="px-4 py-2.5 w-36">Liên quan</th>
-                    <th className="px-4 py-2.5 w-24 text-right">Risk</th>
                     <th className="px-4 py-2.5 w-32">Phát hiện</th>
-                    <th className="px-4 py-2.5 w-32">Hạn xử lý</th>
                     <th className="px-4 py-2.5 w-36">Trạng thái</th>
                   </tr>
                 </thead>
@@ -830,7 +806,6 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
                     const st = statusMap[a.id] ?? "pending"
                     const sev = deriveSeverity(a)
                     const cfg = severityConfig[sev]
-                    const score = deriveRiskScore(a)
                     const entity = extractEntity(a.title)
                     const isSelected = selectedId === a.id
                     return (
@@ -869,26 +844,9 @@ export default function AlertHistory({ variant = "widget" }: AlertHistoryProps) 
                             {entity}
                           </span>
                         </td>
-                        {/* Risk score */}
-                        <td className="px-4 py-2.5 text-right">
-                          <span className={cn("text-sm font-bold tabular-nums", cfg.scoreColor)}>{score}</span>
-                        </td>
                         {/* Phát hiện */}
                         <td className="px-4 py-2.5 text-xs text-gray-500 tabular-nums whitespace-nowrap">
                           {a.time}
-                        </td>
-                        {/* Hạn xử lý */}
-                        <td className="px-4 py-2.5 text-xs text-gray-500 tabular-nums whitespace-nowrap">
-                          {(() => {
-                            const pk = parsePeriodKey(a.time)
-                            if (!pk) {
-                              if (sev === "critical") return <span className="text-rose-600 font-medium">Hôm nay</span>
-                              if (sev === "high") return <span className="text-orange-600 font-medium">3 ngày</span>
-                              if (sev === "medium") return <span className="text-amber-600">7 ngày</span>
-                              return <span className="text-slate-500">14 ngày</span>
-                            }
-                            return pk
-                          })()}
                         </td>
                         {/* Trạng thái */}
                         <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>

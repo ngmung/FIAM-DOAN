@@ -1,0 +1,24 @@
+# ── Layer 2: Data / ML / Spark / Visualization ───────────────────────────────
+# Nhiều gói có C extension → dùng --prefer-binary để tránh compile từ source.
+# MLflow client (mlflow-server chạy container riêng deploy/mlflow/Dockerfile).
+
+# Core data
+pandas==2.2.0
+numpy==1.26.4
+pyarrow==15.0.0
+
+# ML
+scikit-learn==1.4.0
+xgboost==2.0.3
+shap==0.44.0
+prophet==1.1.5
+
+# Spark client (phải khớp apache/spark:3.4.4 trong docker-compose)
+pyspark==3.4.3
+
+# MLflow tracking client
+mlflow==2.11.0
+
+# Dashboard / viz
+streamlit==1.32.0
+plotly==5.19.0

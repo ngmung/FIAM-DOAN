@@ -11,6 +11,17 @@ export type KPIData = {
   overdue_rate: KPIMetric
   high_risk_count: KPIMetric
   expected_loss: KPIMetric
+  meta?: {
+    latest_month: string | null
+    prev_month: string | null
+    /** "monthly_snapshot" | "intra_year_timeseries" | "multi_period" | "unknown" */
+    period_type: string
+    /** Số tháng phân biệt phát hiện trong dataset */
+    distinct_months: number
+    year: number | null
+    can_compare: boolean
+    insufficient_data: boolean
+  }
 }
 
 // ═══════════ Debt Trend ═══════════
@@ -244,6 +255,10 @@ export type TimelineEvent = {
   kind: string
   title: string
   detail: string
+  /** Resolved/processing status — only present for alert-kind events */
+  status?: "active" | "resolved" | "processing" | "unresolved"
+  is_resolved?: boolean
+  alert_id?: string
 }
 
 export type DashboardNotification = {
@@ -331,6 +346,9 @@ export type AlertItem = {
   title: string
   time: string
   level: "Cao" | "Trung bình" | "Thấp"
+  /** Backend-persisted status. Fallback to localStorage if absent. */
+  status?: "pending" | "processing" | "done"
+  resolved_at?: string | null
 }
 // ═══════════ Tasks ═══════════
 export type TaskActivityEntry = {
@@ -486,6 +504,21 @@ export type CashflowForecastData = {
   baseline_monthly_billion?: number
   baseline_daily_billion?: number
   message: string
+}
+
+// ═══════════ Revenue Forecast ═══════════
+export type RevenueForecastData = CashflowForecastData & {
+  /** Alias của total_billion — field mới từ backend v2 */
+  projected_revenue_30d?: number
+  /** Alias của message — field mới từ backend v2 */
+  summary?: string
+  /** % tăng/giảm so với kỳ trước (0 nếu không thể so sánh) */
+  delta_pct?: number
+  /** Nhãn kỳ so sánh, ví dụ "trung bình 3 tháng 2025-09 → 2025-11"; null nếu không có */
+  comparison_period_label?: string | null
+  /** "monthly_snapshot" | "intra_year_timeseries" | "multi_period" | "unknown" */
+  period_type?: string
+  can_compare?: boolean
 }
 
 // ═══════════ AI Copilot (POST /dashboard/copilot/ask) ═══════════
