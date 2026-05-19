@@ -12,6 +12,13 @@ dist
 dist-ssr
 *.local
 
+# Vite & TypeScript build cache
+.vite/
+*.tsbuildinfo
+
+# Test coverage
+coverage/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

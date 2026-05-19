@@ -7,7 +7,9 @@ __pycache__/
 *.egg-info/
 *.egg
 .pytest_cache/
+.mypy_cache/
 .coverage
+coverage/
 htmlcov/
 
 # Virtual Environment
@@ -65,6 +67,7 @@ data/companies/*/marts/
 data/companies/*/uploads/
 data/companies/*/workspace/
 data/companies/*/tenant_status.json
+data/companies/*/tenant_status.lock
 
 # Legacy wrong-prefix entries (kept for safety, actual paths above)
 app/data/companies/*/raw/
