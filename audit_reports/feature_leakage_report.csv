@@ -1,0 +1,17 @@
+feature_name,shap_importance,gain_importance,permutation_importance,target_correlation,flags
+late_ratio_12m,0.74647,0.658248,0.078725,0.8383,HIGH:dominant_gain_importance
+invoice_count,0.175309,0.005102,0.000668,0.0012,CLEAN
+outstanding_to_sales_ratio,0.147824,0.023901,-4.7e-05,0.8227,CLEAN
+delay_acceleration,0.146373,0.005675,0.000112,0.008,CLEAN
+avg_delay_6m,0.127521,0.086628,0.001166,0.7536,CLEAN
+trend_late_1m_vs_3m,0.121327,0.005985,0.000312,-0.01,CLEAN
+overdue_amt_3m,0.117677,0.011735,0.000625,0.8068,CLEAN
+total_invoiced_3m,0.097956,0.005328,0.0006,0.0048,CLEAN
+late_ratio_3m,0.072348,0.168902,-0.001105,0.8253,CLEAN
+late_ratio_6m,0.062298,0.005678,-0.000502,0.8332,CLEAN
+outstanding_growth_3m,0.05694,0.005333,0.000326,0.0521,CLEAN
+late_ratio_1m,0.047904,0.005612,-0.000286,0.792,CLEAN
+avg_delay_3m,0.026158,0.011872,0.000489,0.7423,CLEAN
+collection_ratio_3m,0.0,0.0,0.0,,CLEAN
+collection_deterioration_score,0.0,0.0,0.0,,CLEAN
+payment_velocity,0.0,0.0,0.0,,CLEAN
