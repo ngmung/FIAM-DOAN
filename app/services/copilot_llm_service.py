@@ -335,6 +335,14 @@ _EXPLANATION_SYSTEM_PROMPT = (
     "Nếu không có đủ dữ liệu trong FACTS, nói rõ thiếu dữ liệu — không hallucinate tên khách hàng."
 )
 
+# --- trace / eval logging
+
+def _log_copilot_trace(event_name: str, **fields) -> None:
+    parts = " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
+    logger.info("[%s] %s", event_name, parts)
+    print(f"[{event_name}] {parts}", flush=True)
+
+
 # ─── formatting helpers ───────────────────────────────────────────────────────
 
 def _fmt_bn(v: float) -> str:
@@ -5886,9 +5894,10 @@ def ask_copilot_llm(
         )
         if not det.get("suggested_questions"):
             det["suggested_questions"] = _default_suggested(role)
+        _log_copilot_trace("TRACE_COPILOT_QUALITY", intent=intent, source=det.get("source", "engine"))
         return det
 
-    # ── 5. LLM: explain/analyze using pre-computed facts as context ──────────
+    # -- 5. LLM: explain/analyze using pre-computed facts as context
     ctx          = _build_facts_context_for_llm(intent, facts, display_year)
     sys_override = _EXPLANATION_SYSTEM_PROMPT if intent in ("risk_customer", "single_top_customer") else None
 
@@ -5902,24 +5911,36 @@ def ask_copilot_llm(
                 from services.fiam_lora_service import get_fiam_lora_service as _get_lora
                 _lora_svc = _get_lora()
                 if _lora_svc.is_available():
-                    _raw = _lora_svc.ask(question, context=ctx)
-                    llm_r = _parse_llm_response(_raw)
-                    llm_ok = True
-                    print("[TRACE_LORA_SWITCH] enabled=true source=lora fallback=false", flush=True)
+                    _t_lora = time.time()
+                    try:
+                        _raw = _lora_svc.ask(question, context=ctx)
+                        _lora_ms = round((time.time() - _t_lora) * 1000)
+                        _log_copilot_trace("TRACE_LORA_INFERENCE",
+                                           model="fiam-lora", latency_ms=_lora_ms, success=True)
+                        llm_r = _parse_llm_response(_raw)
+                        llm_ok = True
+                        _log_copilot_trace("TRACE_LORA_SWITCH",
+                                           enabled=True, selected_source="lora", fallback=False)
+                    except Exception as _inf_exc:
+                        _lora_ms = round((time.time() - _t_lora) * 1000)
+                        _log_copilot_trace("TRACE_LORA_INFERENCE",
+                                           model="fiam-lora", latency_ms=_lora_ms, success=False,
+                                           error_type=type(_inf_exc).__name__)
+                        raise
                 else:
-                    print("[TRACE_LORA_SWITCH] enabled=true source=base fallback=true", flush=True)
+                    _log_copilot_trace("TRACE_LORA_SWITCH",
+                                       enabled=True, selected_source="base", fallback=True)
             except Exception as _lora_exc:
                 logger.warning(
                     "[copilot] FIAM LoRA failed (%s: %s) -> base LLM fallback",
                     type(_lora_exc).__name__, _lora_exc,
                 )
-                print(
-                    f"[TRACE_LORA_SWITCH] enabled=true source=base fallback=true"
-                    f" error={type(_lora_exc).__name__}",
-                    flush=True,
-                )
+                if not llm_ok:
+                    _log_copilot_trace("TRACE_LORA_SWITCH",
+                                       enabled=True, selected_source="base", fallback=True,
+                                       error_type=type(_lora_exc).__name__)
         else:
-            print("[TRACE_LORA_SWITCH] enabled=false source=base fallback=false", flush=True)
+            _log_copilot_trace("TRACE_LORA_SWITCH", enabled=False, selected_source="base", fallback=False)
         # -- 5b. Base LLM backends (LoRA disabled or fell back)
         if not llm_ok:
             if COPILOT_MODE == "ollama":
@@ -5934,7 +5955,7 @@ def ask_copilot_llm(
                 raise ValueError(f"COPILOT_MODE không hợp lệ: '{COPILOT_MODE}'")
             llm_ok = True
     except Exception as exc:
-        logger.error("[copilot] LLM failed (%s: %s) → engine fallback", type(exc).__name__, exc)
+        logger.error("[copilot] LLM failed (%s: %s) -> engine fallback", type(exc).__name__, exc)
 
     elapsed_ms = round((time.time() - t0) * 1000)
 
@@ -5957,6 +5978,7 @@ def ask_copilot_llm(
             f"[copilot_done] intent={intent} engine=engine+llm llm_used=True duration_ms={elapsed_ms}",
             flush=True,
         )
+        _log_copilot_trace("TRACE_COPILOT_QUALITY", intent=intent, source="engine+llm")
         return llm_r
     else:
         det["answer"] = "Dựa trên dữ liệu hệ thống. " + det.get("answer", "")
@@ -5971,4 +5993,11 @@ def ask_copilot_llm(
             f"llm_used=False(fail) duration_ms={elapsed_ms}",
             flush=True,
         )
+        _guardrail = None
+        if "no_collection_data" in det.get("source", ""):
+            _guardrail = "no_data_fallback"
+        elif needs_llm:
+            _guardrail = "llm_failure_fallback"
+        _log_copilot_trace("TRACE_COPILOT_QUALITY", intent=intent,
+                           source=det.get("source", "engine"), guardrail_applied=_guardrail)
         return det
