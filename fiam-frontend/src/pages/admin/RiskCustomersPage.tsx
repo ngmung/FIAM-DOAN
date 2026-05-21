@@ -354,9 +354,9 @@ export default function RiskCustomersPage() {
             icon={AlertTriangle}
           />
           <KpiCard
-            title="Dự báo vỡ nợ >85%"
+            title="Rủi ro thanh toán >85%"
             value={dirP ? "…" : String(counts.high_default)}
-            sub="Khách hàng có xác suất vỡ nợ cao"
+            sub="Khách hàng có mức độ rủi ro thanh toán cao"
             tone="amber"
             icon={Bot}
           />
@@ -372,7 +372,7 @@ export default function RiskCustomersPage() {
               <TabBtn active={tab === "no_response"} onClick={() => setTab("no_response")}>Không phản hồi ({counts.no_response})</TabBtn>
               <TabBtn active={tab === "overdue90"} onClick={() => setTab("overdue90")}>Quá hạn &gt;90 ngày ({counts.overdue90})</TabBtn>
               <TabBtn active={tab === "promise"} onClick={() => setTab("promise")}>Cam kết đến hạn ({counts.promise})</TabBtn>
-              <TabBtn active={tab === "high_default"} onClick={() => setTab("high_default")}>Dự báo vỡ nợ ({counts.high_default})</TabBtn>
+              <TabBtn active={tab === "high_default"} onClick={() => setTab("high_default")}>Rủi ro thanh toán ({counts.high_default})</TabBtn>
             </div>
 
             <div className="flex gap-2">

@@ -1,7 +1,7 @@
 # Model Governance Summary
 ## Early Warning 30-Day Overdue Prediction
 
-Generated: 2026-05-21 00:14
+Generated: 2026-05-21 18:02
 
 ---
 
@@ -13,7 +13,7 @@ Generated: 2026-05-21 00:14
 | Algorithm | XGBoost (binary classification) |
 | Target | next_month_late_ratio > 0.3 |
 | Feature count | 16 |
-| Calibration method | platt |
+| Calibration method | temperature |
 | Approved for production | **REQUIRES REVIEW** |
 
 ---
@@ -22,9 +22,9 @@ Generated: 2026-05-21 00:14
 
 | Split | Period |
 |-------|--------|
-| Train | 2022-03 → 2023-12 |
-| Validation | 2024-01 → 2024-05 |
-| Test | 2024-06 → 2024-10 |
+| Train | 2023-01 → 2023-11 |
+| Validation | 2023-12 → 2023-14 |
+| Test | 2023-15 → 2023-17 |
 
 ---
 
@@ -41,20 +41,20 @@ _All features passed the leakage audit._
 
 | Strategy | ROC AUC | Notes |
 |----------|---------|-------|
-| A: Temporal split (baseline) | 0.9896 | Standard chronological |
-| B: Customer holdout | 0.9903 | Test customers never in train |
+| A: Temporal split (baseline) | 0.5325 | Standard chronological |
+| B: Customer holdout | 0.7163 | Test customers never in train |
 | C: Hybrid holdout | insufficient_data | Unseen customers + future months |
 
 ---
 
 ## Calibration Quality
 
-| Metric | Value |
-|--------|-------|
-| Brier score (best) | 0.0177 |
-| Mean calibration error | 0.0783 |
-| Is well calibrated | NO |
-| Copilot label | mức cảnh báo nội bộ |
+| Metric | Before (raw) | After (temperature) |
+|--------|-------------|------------------|
+| MCE (mean calibration error) | 0.355 | 0.0676 |
+| Well calibrated (MCE < 0.05) | NO | NO |
+| Brier score | 0.3351 | 0.2497 |
+| Copilot label | — | xac suat uoc tinh / muc canh bao noi bo |
 
 ---
 
@@ -62,11 +62,11 @@ _All features passed the leakage audit._
 
 | Metric | Value |
 |--------|-------|
-| ROC AUC | 0.9896 |
-| PR AUC | 0.7907 |
-| F1 | 0.85 |
-| Recall@Top20% | 1.0 |
-| Precision@Top20% | 0.342 |
+| ROC AUC | 0.5325 |
+| PR AUC | 0.486 |
+| F1 | 0.2963 |
+| Recall@Top20% | 0.1765 |
+| Precision@Top20% | 0.4286 |
 
 ---
 

@@ -42,6 +42,7 @@ try:
     from services.early_warning_model_service import (
         is_early_warning_model_available as _ew_model_available,
         predict_early_warning as _ew_predict,
+        get_explainability_for_customer as _ew_explain_customer,
     )
     _EW_ML_AVAILABLE = True
 except ImportError:  # pragma: no cover
@@ -53,6 +54,26 @@ except ImportError:  # pragma: no cover
     def _ew_predict(df) -> list:  # type: ignore[misc]
         return []
 
+    def _ew_explain_customer(df, customer_id, n_top=5) -> dict:  # type: ignore[misc]
+        return {}
+
+try:
+    from services.risk_score_calibration import (
+        calibrate_display_risk_score as _calibrate_score,
+        _classify_customer_type as _classify_ctype,
+    )
+    _CALIBRATION_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _CALIBRATION_AVAILABLE = False
+
+    def _calibrate_score(*args, **kwargs) -> dict:  # type: ignore[misc]
+        return {"display_score_100": 84, "display_band": "high", "display_label_vi": "Cao",
+                "score_explanation": "", "is_extreme_case": False, "cap_reason": None,
+                "raw_probability": 0.0, "raw_score": 0.0}
+
+    def _classify_ctype(name: str) -> str:  # type: ignore[misc]
+        return "enterprise"
+
 try:
     from services.customer_scope_validator import validate_customer_scope_metrics, INVALID_DISPLAY
     from services.receivable_metrics import (
@@ -61,6 +82,8 @@ try:
         OverdueStatus,
         DataQualityStatus,
         UNKNOWN_OVERDUE_DISPLAY,
+        ZERO_DEBT_COLLECTION_RISK_CAP,
+        is_zero_debt_for_collection as _is_zero_debt,
         collection_priority_score as _calc_priority_score,
         materiality_tier as _calc_materiality_tier,
         financial_exposure_label as _calc_exposure_label,
@@ -72,6 +95,10 @@ except ImportError:  # pragma: no cover
     _RECEIVABLE_METRICS_AVAILABLE = False
     INVALID_DISPLAY = "Chưa xác minh được số liệu khách hàng"
     UNKNOWN_OVERDUE_DISPLAY = "Chưa đủ dữ liệu kỳ hạn thanh toán"
+    ZERO_DEBT_COLLECTION_RISK_CAP = 25
+
+    def _is_zero_debt(outstanding, overdue_amount, overdue_days) -> bool:  # type: ignore[misc]
+        return outstanding <= 0 and (overdue_amount is None or overdue_amount <= 0) and overdue_days <= 0
 
     class OverdueStatus:  # type: ignore[misc]
         KNOWN_ZERO = "known_zero"
@@ -128,6 +155,101 @@ except ImportError:  # pragma: no cover
 
     def _calc_priority_label(p):  # type: ignore[misc]
         return "Theo dõi định kỳ"
+
+# ─── Semantic risk-score field compatibility ──────────────────────────────────
+#
+# After the semantic split, the mart may carry:
+#   collection_risk_score    — score calibrated for collection / debt-recovery use
+#   behavioral_warning_score — score calibrated for early-warning / behavioral use
+#   risk_score_100           — legacy unified score (still present in older CSVs)
+#
+# All helpers that need a risk score column use _resolve_risk_score_col() so
+# the copilot continues to work when either the old or the new field names are
+# present.
+
+_RISK_COL_PRIORITY_GENERAL    = ("risk_score_100", "collection_risk_score", "behavioral_warning_score", "composite_risk", "risk_score")
+_RISK_COL_PRIORITY_COLLECTION = ("collection_risk_score", "risk_score_100", "behavioral_warning_score", "composite_risk", "risk_score")
+_RISK_COL_PRIORITY_EARLYWARNING = ("behavioral_warning_score", "risk_score_100", "collection_risk_score", "composite_risk", "risk_score")
+
+# Graceful fallback message when no risk data is available at all.
+_NO_RISK_DATA_MSG = "Không đủ dữ liệu đánh giá rủi ro hiện tại."
+
+
+def _resolve_risk_score_col(df: "pd.DataFrame", context: str = "general") -> "Optional[str]":
+    """
+    Resolve the risk-score column from a mart DataFrame with compatibility for the
+    semantic split (collection_risk_score / behavioral_warning_score / risk_score_100).
+
+    context:
+      "general"      — prefer risk_score_100 (or any available)
+      "collection"   — prefer collection_risk_score
+      "early_warning"— prefer behavioral_warning_score
+
+    Emits [TRACE_RISK_FIELD_MAPPING] when a non-legacy column is used so the
+    migration can be monitored in production logs.
+    """
+    if df is None or not hasattr(df, "columns"):
+        return None
+    cols = df.columns
+
+    if context == "collection":
+        priority = _RISK_COL_PRIORITY_COLLECTION
+    elif context == "early_warning":
+        priority = _RISK_COL_PRIORITY_EARLYWARNING
+    else:
+        priority = _RISK_COL_PRIORITY_GENERAL
+
+    for col in priority:
+        if col in cols:
+            if col != "risk_score_100":
+                print(
+                    f"[TRACE_RISK_FIELD_MAPPING] context={context} "
+                    f"resolved_col={col} (risk_score_100 absent or non-primary)",
+                    flush=True,
+                )
+                logger.info(
+                    "[TRACE_RISK_FIELD_MAPPING] context=%s resolved_col=%s",
+                    context, col,
+                )
+            return col
+    return None
+
+
+def _safe_risk_score_from_dict(d: dict, context: str = "general") -> int:
+    """
+    Safe extraction of a risk score from a facts/customer dict.
+
+    Checks the new semantic fields first (based on context), then falls back to
+    legacy field names.  Never raises KeyError.
+
+    Emits [TRACE_RISK_FIELD_MAPPING] when a non-primary field is used.
+    """
+    if context == "collection":
+        field_priority = ("collection_risk_score", "risk_score", "risk_score_100",
+                          "score_display", "score", "behavioral_warning_score")
+    elif context == "early_warning":
+        field_priority = ("behavioral_warning_score", "risk_score", "risk_score_100",
+                          "score_display", "score", "collection_risk_score")
+    else:
+        field_priority = ("risk_score", "risk_score_100", "score_display", "score",
+                          "collection_risk_score", "behavioral_warning_score")
+
+    for field in field_priority:
+        val = d.get(field)
+        if val is not None:
+            try:
+                result = int(val)
+                if field not in ("risk_score", "risk_score_100"):
+                    print(
+                        f"[TRACE_RISK_FIELD_MAPPING] dict_field={field} "
+                        f"context={context} value={result}",
+                        flush=True,
+                    )
+                return result
+            except (TypeError, ValueError):
+                continue
+    return 0
+
 
 # ─── config từ .env ──────────────────────────────────────────────────────────
 
@@ -225,12 +347,41 @@ def _fmt_bn(v: float) -> str:
 
 
 def _safe_name(row: Any) -> str:
-    """Lấy tên KH an toàn, fallback về KH-ID nếu rỗng."""
-    n = row.get("customer_name", None)
-    if n is None or (isinstance(n, float) and pd.isna(n)):
-        return f"KH-{row.get('customer_id', '?')}"
-    s = str(n).strip()
-    return s if s else f"KH-{row.get('customer_id', '?')}"
+    """Lấy tên KH an toàn — accepts customer_name / name / company_name aliases."""
+    for field in ("customer_name", "name", "company_name"):
+        n = row.get(field, None)
+        if n is not None and not (isinstance(n, float) and pd.isna(n)):
+            s = str(n).strip()
+            if s:
+                return s
+    return f"KH-{row.get('customer_id', '?')}"
+
+
+def _safe_outstanding_from_row(row: Any) -> float:
+    """Extract outstanding from a row, accepting field name aliases and collection_gap fallback.
+
+    Priority: outstanding > current_outstanding > outstanding_amount > total_debt > collection_gap
+    collection_gap is the per-period VND balance stored in the mart CSV.
+    """
+    for field in ("outstanding", "current_outstanding", "outstanding_amount", "total_debt"):
+        val = row.get(field, None)
+        if val is not None:
+            try:
+                f = float(val)
+                if not (f != f):  # not NaN
+                    return max(0.0, f)
+            except (TypeError, ValueError):
+                continue
+    # Fallback: collection_gap is a VND balance in the mart (not days)
+    gap = row.get("collection_gap", None)
+    if gap is not None:
+        try:
+            g = float(gap)
+            if not (g != g):
+                return max(0.0, g)
+        except (TypeError, ValueError):
+            pass
+    return 0.0
 
 
 def _safe_str(val: Any, maxlen: int = 60) -> str:
@@ -427,13 +578,19 @@ def _ai_signal_level(prob: float, score: int) -> str:
 
 def get_top_risk_customer(latest: pd.DataFrame) -> Optional[dict]:
     """
-    Xác định KH rủi ro cao nhất theo ranking cố định:
-      risk_score_100 DESC → outstanding DESC
+    Xác định KH rủi ro thu hồi cao nhất cho collection context.
+
+    Hard rule: zero-debt customers (outstanding=0 AND overdue=0) are excluded
+    from collection ranking — they cannot be "khách hàng rủi ro thu hồi cao nhất".
+    Use behavioral_warning_score / early_warning_30d for those customers instead.
 
     Quy tắc hiển thị:
-    - score_display = min(score, 84) khi overdue = 0 (chưa có bằng chứng thực)
+    - score_display <= 25 khi outstanding=0 AND overdue=0 (zero-debt hard cap)
+    - score_display <= 84 khi overdue_days=0 nhưng có outstanding
     - Không dùng từ 'xác suất' trong bất kỳ chuỗi trả về nào
-    - Không hiển thị 100/100 khi không có quá hạn xác nhận
+
+    [TRACE_COLLECTION_RISK_SCORE] emitted with ranking decision.
+    [TRACE_RISK_SEMANTIC_SPLIT] emitted when zero-debt exclusion applies.
 
     Returns dict với structured facts, hoặc None nếu không đủ dữ liệu.
     """
@@ -441,20 +598,54 @@ def get_top_risk_customer(latest: pd.DataFrame) -> Optional[dict]:
     _MAX_VALID_OVERDUE   = 3650   # > 10 năm = lỗi dữ liệu
     _MAX_DISPLAY_NO_OVD  = 84     # cap score khi chưa có overdue xác nhận
 
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest, context="collection")
     if not risk_col or len(latest) == 0:
+        return None
+
+    # ── Zero-debt exclusion for collection ranking ────────────────────────────
+    # Customers with outstanding=0 AND overdue=0 must NOT appear as top
+    # collection risk — their behavioral_warning_score may still be high but
+    # they have no current receivable exposure to collect.
+    def _has_collection_exposure(row: "pd.Series") -> bool:
+        # Accept outstanding OR any known alias; fall back to collection_gap (VND per-period).
+        out = _safe_outstanding_from_row(row)
+        ovd = _row_overdue(row)
+        return out > 0 or ovd > 0
+
+    collection_pool = latest[latest.apply(_has_collection_exposure, axis=1)]
+
+    zero_debt_count = len(latest) - len(collection_pool)
+    if zero_debt_count > 0:
+        logger.info(
+            "[TRACE_RISK_SEMANTIC_SPLIT] get_top_risk_customer: excluded %d zero-debt "
+            "customers from collection ranking (outstanding=0 AND overdue_days=0)",
+            zero_debt_count,
+        )
+        print(
+            f"[TRACE_RISK_SEMANTIC_SPLIT] get_top_risk_customer: excluded "
+            f"{zero_debt_count} zero-debt customers from collection pool",
+            flush=True,
+        )
+
+    if collection_pool.empty:
+        # All customers have zero debt — no collection risk customer to return.
+        logger.info(
+            "[TRACE_RISK_SEMANTIC_SPLIT] get_top_risk_customer: all %d customers "
+            "have zero debt — no collection risk customer",
+            len(latest),
+        )
         return None
 
     sort_cols = [risk_col]
     ascending = [False]
-    if "outstanding" in latest.columns:
+    if "outstanding" in collection_pool.columns:
         sort_cols.append("outstanding")
         ascending.append(False)
 
-    top = latest.sort_values(sort_cols, ascending=ascending).iloc[0]
+    top = collection_pool.sort_values(sort_cols, ascending=ascending).iloc[0]
 
     score = int(top.get(risk_col, 0))
-    debt  = float(top["outstanding"]) if "outstanding" in top.index and not pd.isna(top.get("outstanding")) else 0.0
+    debt  = _safe_outstanding_from_row(top)
     prob  = float(top["risk_probability"]) if "risk_probability" in top.index and not pd.isna(top.get("risk_probability")) else 0.0
 
     # ── overdue_days: đọc aging_days_since_last_payment hoặc avg_delay_days.
@@ -490,9 +681,14 @@ def get_top_risk_customer(latest: pd.DataFrame) -> Optional[dict]:
                 aging_days_invalid = True
                 overdue = 0
 
-    # ── score_display: cap khi không có overdue xác nhận ─────────────────────
-    # Ngăn hiển thị 100/100 hoặc "nguy kịch" khi chưa có bằng chứng thực sự.
-    score_display = score if overdue > 0 else min(score, _MAX_DISPLAY_NO_OVD)
+    # ── score_display: calibrated via shared module ───────────────────────────
+    score_display = _calibrated_score_display(
+        score=score,
+        overdue_days=overdue,
+        customer_name=_safe_name(top),
+        outstanding=debt,
+        raw_prob=prob,
+    )
 
     # ── Các nhãn phái sinh ────────────────────────────────────────────────────
     label    = _risk_label(score_display, overdue)
@@ -532,34 +728,87 @@ def get_top_risk_customer(latest: pd.DataFrame) -> Optional[dict]:
 
     debt_fmt_out = _fmt_bn(debt) if scope.is_valid else INVALID_DISPLAY
 
+    _ovd_status_val = metrics.overdue_status.value if hasattr(metrics.overdue_status, "value") else str(metrics.overdue_status)
     logger.info(
-        "[TRACE_COPILOT_FACTS] get_top_risk name=%s score=%d score_display=%d label=%s overdue_days=%d "
-        "overdue_status=%s ai_signal=%s debt=%s scope_ok=%s dq_status=%s drivers=%s",
+        "[TRACE_COLLECTION_RISK_SCORE] [TRACE_COPILOT_FACTS] get_top_risk "
+        "name=%s score=%d score_display=%d label=%s overdue_days=%d "
+        "outstanding=%.0f overdue_status=%s ai_signal=%s scope_ok=%s dq_status=%s drivers=%s",
         _safe_name(top), score, score_display, label, overdue,
-        metrics.overdue_status.value if hasattr(metrics.overdue_status, "value") else metrics.overdue_status,
-        ai_signal, _fmt_bn(debt), scope.is_valid,
+        debt, _ovd_status_val, ai_signal, scope.is_valid,
         metrics.data_quality_status.value if hasattr(metrics.data_quality_status, "value") else metrics.data_quality_status,
         breakdown["main_drivers"],
     )
+    print(
+        f"[TRACE_COLLECTION_RISK_SCORE] top_collection_risk={_safe_name(top)!r} "
+        f"score_display={score_display} outstanding={debt:.0f} overdue_days={overdue}",
+        flush=True,
+    )
+
+    collection_recommendation = None
+    try:
+        from services.collection_recommendation_engine import generate_collection_recommendations as _gen_crec
+        collection_recommendation = _gen_crec({
+            "display_score": score_display,
+            "overdue_days": overdue,
+            "overdue_amount": float(metrics.overdue_amount or 0.0),
+            "outstanding": debt,
+            "customer_type": _classify_ctype(_safe_name(top)) if _CALIBRATION_AVAILABLE else "enterprise",
+            "overdue_status": _ovd_status_val,
+            "trend_severity": "high" if score >= 85 else ("medium" if score >= 70 else "low"),
+            "payment_deterioration": any(
+                d in breakdown.get("main_drivers", [])
+                for d in ["Tần suất thanh toán chưa ổn định", "Xu hướng thu hồi cần theo dõi"]
+            ),
+        })
+    except Exception as _crec_exc:
+        logger.debug("[TRACE_COLLECTION_RECOMMENDATION] copilot skip: %s", _crec_exc)
+
     return {
-        "customer_name":       _safe_name(top),
-        "risk_score":          score,
-        "score_display":       score_display,
-        "risk_label":          label,
-        "overdue_days":        overdue,
-        "total_debt":          debt if scope.is_valid else 0.0,
-        "total_debt_fmt":      debt_fmt_out,
-        "ai_signal_level":     ai_signal,
-        "risk_factors":        breakdown,
-        "action_suggestion":   action if action and action.lower() not in ("nan", "none", "") else "",
-        "data_quality_warning": scope.warning_message,
+        "customer_name":             _safe_name(top),
+        "risk_score":                score,
+        "score_display":             score_display,
+        "risk_label":                label,
+        "overdue_days":              overdue,
+        "total_debt":                debt if scope.is_valid else 0.0,
+        "total_debt_fmt":            debt_fmt_out,
+        "ai_signal_level":           ai_signal,
+        "risk_factors":              breakdown,
+        "action_suggestion":         action if action and action.lower() not in ("nan", "none", "") else "",
+        "data_quality_warning":      scope.warning_message,
+        "collection_recommendation": collection_recommendation,
     }
 
 
 # ─── High-risk customer list helpers ─────────────────────────────────────────
 
 _AGING_SENTINEL    = 9999
-_MAX_DISPLAY_NO_OVD = 84
+_MAX_DISPLAY_NO_OVD = 84  # kept for legacy; use _calibrated_score_display() for new code
+
+
+def _calibrated_score_display(
+    score: int,
+    overdue_days: int,
+    customer_name: str = "",
+    outstanding: float = 0.0,
+    ovd_amount: float = 0.0,
+    raw_prob: float = 0.0,
+) -> int:
+    # Hard business rule: zero current collection exposure → cap at 25.
+    # This customer may still have high behavioral_warning_score but must NOT
+    # appear as collection-risk critical/high.
+    if outstanding <= 0 and overdue_days <= 0:
+        capped = min(score, ZERO_DEBT_COLLECTION_RISK_CAP)
+        if capped < score:
+            logger.debug(
+                "[TRACE_COLLECTION_RISK_SCORE] [TRACE_RISK_SEMANTIC_SPLIT] "
+                "_calibrated_score_display zero_debt cap: name=%r score=%d → %d",
+                customer_name, score, capped,
+            )
+        return capped
+    if overdue_days > 0:
+        return score
+    return min(score, _MAX_DISPLAY_NO_OVD)
+
 
 # Financial materiality thresholds (VND) — small debts must not drive critical alerts
 _DEBT_TRIVIAL_MAX   =    10_000_000   # < 10 triệu: không đáng kể
@@ -571,15 +820,19 @@ _DEBT_LARGE_MIN     = 1_000_000_000   # ≥ 1 tỷ: rủi ro tập trung cao
 def _row_overdue(row: "pd.Series") -> int:
     """Extract verified overdue days from a DataFrame row. Returns 0 for sentinel/invalid.
 
-    NOTE: reads only aging_days_since_last_payment and avg_delay_days.
-    collection_gap is a VND amount (outstanding balance), NOT days — never use it here.
+    Accepts aliases: aging_days_since_last_payment, avg_delay_days, overdue_days,
+    max_overdue_days.
+    NOTE: collection_gap is a VND amount (outstanding balance), NOT days — never use it here.
     """
-    for col in ("aging_days_since_last_payment", "avg_delay_days"):
+    for col in ("aging_days_since_last_payment", "avg_delay_days", "overdue_days", "max_overdue_days"):
         val = row.get(col, None)
         if val is not None and not pd.isna(val):
-            v = int(val)
-            if 0 < v < _AGING_SENTINEL:
-                return v
+            try:
+                v = int(val)
+                if 0 < v < _AGING_SENTINEL:
+                    return v
+            except (TypeError, ValueError):
+                continue
     return 0
 
 
@@ -629,7 +882,7 @@ def get_high_risk_customer_list(latest: "pd.DataFrame", top_n: int = 10) -> list
       overdue_days, debt, debt_fmt, main_signal,
       collection_priority, materiality_tier, financial_exposure, priority_label
     """
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest, context="collection")
     if not risk_col or len(latest) == 0:
         return []
 
@@ -637,10 +890,17 @@ def get_high_risk_customer_list(latest: "pd.DataFrame", top_n: int = 10) -> list
     if high.empty:
         return []
 
-    total_debt = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    # Sum outstanding using alias-aware helper so collection_gap is used when
+    # the mart row has no pre-computed outstanding column.
+    if "outstanding" in latest.columns:
+        total_debt = float(latest["outstanding"].fillna(0).sum())
+    elif "collection_gap" in latest.columns:
+        total_debt = float(latest["collection_gap"].fillna(0).sum())
+    else:
+        total_debt = 0.0
 
     high["_overdue"]     = high.apply(_row_overdue, axis=1)
-    high["_outstanding"] = high["outstanding"].fillna(0) if "outstanding" in high.columns else 0.0
+    high["_outstanding"] = high.apply(_safe_outstanding_from_row, axis=1)
     high["_priority"]    = high.apply(
         lambda row: _collection_priority_score(
             int(row.get(risk_col, 0)),
@@ -653,12 +913,27 @@ def get_high_risk_customer_list(latest: "pd.DataFrame", top_n: int = 10) -> list
     high = high.sort_values("_priority", ascending=False)
 
     result: list[dict] = []
-    for _, row in high.head(top_n).iterrows():
+    for _, row in high.head(top_n * 2).iterrows():  # fetch extra to account for zero-debt exclusions
         score    = int(row.get(risk_col, 0))
         overdue  = int(row["_overdue"])
         debt     = float(row["_outstanding"])
         priority = float(row["_priority"])
-        score_display = score if overdue > 0 else min(score, _MAX_DISPLAY_NO_OVD)
+
+        # Hard rule: zero-debt customers must NOT appear in collection risk list.
+        if _is_zero_debt(debt, None, overdue):
+            logger.debug(
+                "[TRACE_RISK_SEMANTIC_SPLIT] get_high_risk_customer_list: "
+                "skipping zero-debt customer %r (outstanding=%.0f overdue_days=%d)",
+                _safe_name(row), debt, overdue,
+            )
+            continue
+
+        score_display = _calibrated_score_display(
+            score=score,
+            overdue_days=overdue,
+            customer_name=_safe_name(row),
+            outstanding=debt,
+        )
         label    = _risk_label(score_display, overdue)
 
         cid_val = str(row.get("customer_id", "")) if "customer_id" in row.index else ""
@@ -703,6 +978,8 @@ def get_high_risk_customer_list(latest: "pd.DataFrame", top_n: int = 10) -> list
             "data_quality_warning": scope.warning_message,
             "data_quality_status":  row_metrics.data_quality_status.value if hasattr(row_metrics.data_quality_status, "value") else row_metrics.data_quality_status,
         })
+        if len(result) >= top_n:
+            break
     return result
 
 
@@ -721,7 +998,7 @@ def get_top_collection_priority_customer(latest: pd.DataFrame) -> Optional[dict]
 
     Returns the same dict shape as get_high_risk_customer_list() entries.
     """
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest, context="collection")
     if not risk_col or len(latest) == 0:
         return None
 
@@ -731,10 +1008,15 @@ def get_top_collection_priority_customer(latest: pd.DataFrame) -> Optional[dict]
         return high_risk[0]
 
     # Fallback: compute priority over all customers when no one is above 70.
-    total_debt = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    if "outstanding" in latest.columns:
+        total_debt = float(latest["outstanding"].fillna(0).sum())
+    elif "collection_gap" in latest.columns:
+        total_debt = float(latest["collection_gap"].fillna(0).sum())
+    else:
+        total_debt = 0.0
     work = latest.copy()
     work["_overdue"]     = work.apply(_row_overdue, axis=1)
-    work["_outstanding"] = work["outstanding"].fillna(0) if "outstanding" in work.columns else 0.0
+    work["_outstanding"] = work.apply(_safe_outstanding_from_row, axis=1)
     work["_priority"]    = work.apply(
         lambda row: _collection_priority_score(
             int(row.get(risk_col, 0)),
@@ -753,7 +1035,12 @@ def get_top_collection_priority_customer(latest: pd.DataFrame) -> Optional[dict]
     overdue   = int(top_row["_overdue"])
     debt      = float(top_row["_outstanding"])
     priority  = float(top_row["_priority"])
-    score_display = score if overdue > 0 else min(score, _MAX_DISPLAY_NO_OVD)
+    score_display = _calibrated_score_display(
+        score=score,
+        overdue_days=overdue,
+        customer_name=_safe_name(top_row),
+        outstanding=debt,
+    )
     label = _risk_label(score_display, overdue)
 
     return {
@@ -782,7 +1069,7 @@ def _compute_risk_groups(latest: "pd.DataFrame") -> dict:
       n_concentrated   — customers whose debt > 10% of total portfolio
       total_high_risk  — total customers with risk_score_100 >= 70
     """
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest)
     if not risk_col or len(latest) == 0:
         return {"n_overdue": 0, "n_unstable": 0, "n_concentrated": 0, "total_high_risk": 0}
 
@@ -790,9 +1077,14 @@ def _compute_risk_groups(latest: "pd.DataFrame") -> dict:
     if high.empty:
         return {"n_overdue": 0, "n_unstable": 0, "n_concentrated": 0, "total_high_risk": 0}
 
-    total_debt = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
+    if "outstanding" in latest.columns:
+        total_debt = float(latest["outstanding"].fillna(0).sum())
+    elif "collection_gap" in latest.columns:
+        total_debt = float(latest["collection_gap"].fillna(0).sum())
+    else:
+        total_debt = 0.0
     high["_overdue"]     = high.apply(_row_overdue, axis=1)
-    high["_outstanding"] = high["outstanding"].fillna(0) if "outstanding" in high.columns else 0.0
+    high["_outstanding"] = high.apply(_safe_outstanding_from_row, axis=1)
 
     n_overdue      = int((high["_overdue"] > 0).sum())
     n_unstable     = int((high["_overdue"] == 0).sum())
@@ -1265,7 +1557,7 @@ def get_low_risk_customer(latest: pd.DataFrame, n: int = 5) -> Optional[dict]:
     Top N KH rủi ro THẤP nhất — sort ASC theo risk_score_100.
     Deterministic: cùng data => cùng kết quả.
     """
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest)
     if not risk_col or len(latest) == 0:
         return None
 
@@ -1337,7 +1629,7 @@ def get_expected_loss_summary(latest: pd.DataFrame) -> dict:
             (latest["risk_probability"].fillna(0) * latest["outstanding"].fillna(0)).sum()
         )
 
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest)
     critical = int((latest[risk_col] >= 85).sum()) if risk_col else 0
     high     = int((latest[risk_col] >= 70).sum()) if risk_col else 0
 
@@ -1352,7 +1644,7 @@ def get_expected_loss_summary(latest: pd.DataFrame) -> dict:
 
 def get_risk_distribution(latest: pd.DataFrame) -> dict:
     """Phân phối risk score theo 4 bucket — deterministic."""
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest)
     n = len(latest)
     if not risk_col or n == 0:
         return {"n_customers": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -1405,7 +1697,7 @@ def build_financial_context(
     # ── KPI Summary ───────────────────────────────────────────────────────────
     total_out   = float(latest["outstanding"].sum())  if "outstanding"  in latest.columns else 0.0
     total_sales = float(df["total_sales"].sum())       if "total_sales"  in df.columns    else 0.0
-    risk_col    = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col    = _resolve_risk_score_col(latest)
 
     high_risk = int((latest[risk_col] >= 70).sum()) if risk_col else 0
     critical  = int((latest[risk_col] >= 85).sum()) if risk_col else 0
@@ -1442,12 +1734,24 @@ def build_financial_context(
             f"Phân phối risk — Nguy kịch ≥85: {critical} | Cao 70-84: {r_high} | "
             f"Trung bình 40-69: {r_med} | Thấp <40: {r_low}"
         )
+    elif not risk_col:
+        sections.append("Dữ liệu điểm rủi ro chưa có trong kỳ này.")
 
-    # ── Top 10 khách hàng rủi ro cao ─────────────────────────────────────────
+    # ── Top 10 khách hàng rủi ro thu hồi cao ────────────────────────────────
+    # Only customers with actual debt are included in collection risk context.
+    # Zero-debt customers (outstanding=0) may have high behavioral_warning_score
+    # but must NOT be presented as collection risk to the LLM.
     if risk_col and n_kh > 0:
-        top_n = min(10, n_kh)
-        top10 = latest.nlargest(top_n, risk_col)
-        risk_lines = ["Top KH rủi ro cao:"]
+        _coll_latest = (
+            latest[latest["outstanding"].fillna(0) > 0]
+            if "outstanding" in latest.columns
+            else latest
+        )
+        if _coll_latest.empty:
+            _coll_latest = latest
+        top_n = min(10, len(_coll_latest))
+        top10 = _coll_latest.nlargest(top_n, risk_col)
+        risk_lines = ["Top KH rủi ro thu hồi (có công nợ thực tế):"]
 
         for i, (_, row) in enumerate(top10.iterrows()):
             name  = _safe_name(row)
@@ -1502,8 +1806,9 @@ def build_financial_context(
                 sections.append(f"Xu hướng doanh thu: {chg} so tháng trước")
 
     # ── Action suggestions từ mart (top priority từ KH rủi ro cao) ───────────
-    if "action_suggestion" in latest.columns and risk_col:
-        high_df  = latest[latest[risk_col] >= 70].copy()
+    _action_risk_col = risk_col or _resolve_risk_score_col(latest)
+    if "action_suggestion" in latest.columns and _action_risk_col:
+        high_df  = latest[latest[_action_risk_col] >= 70].copy()
         actions  = (
             high_df["action_suggestion"]
             .dropna()
@@ -1739,7 +2044,6 @@ _HIGHEST_RISKY_DEBT_KW = frozenset({
     "cần xử lý công nợ trước", "ưu tiên xử lý công nợ",
     # "khách hàng rủi ro cao nhất" family — business priority ranking, NOT raw score
     "khách hàng rủi ro cao nhất",
-    "khách hàng nào rủi ro cao nhất",
     "khách hàng rủi ro nhất",
     "khách nào rủi ro cao nhất",
     "ai là khách hàng rủi ro cao nhất",
@@ -1765,6 +2069,39 @@ _EARLY_WARNING_KW = frozenset({
     "cảnh báo sớm 30",
     "early warning khách",
 })
+
+
+# workflow_help — user asking HOW to use the system / navigate features
+# Detection has two paths:
+#   A. Generic onboarding: matches _GENERIC_WORKFLOW_HELP_KW alone (no topic needed)
+#   B. Business workflow:  BOTH a help/action keyword AND a topic keyword required.
+# Pure business questions have a topic but no help keyword → not workflow_help.
+
+_WORKFLOW_HELP_ACTION_KW = frozenset({
+    "làm thế nào", "làm sao", "cách", "hướng dẫn",
+    "how to", "how do i", "xem ở đâu", "thao tác", "sử dụng",
+    "tôi muốn xem", "bắt đầu từ đâu", "hỗ trợ",
+    "guide", "tutorial", "walkthrough",
+})
+
+_WORKFLOW_HELP_TOPIC_KW = frozenset({
+    "khách hàng rủi ro", "forecast", "doanh thu", "công nợ",
+    "follow-up", "follow up", "báo cáo", "export", "xuất",
+    "ai timeline", "timeline", "rủi ro", "cảnh báo",
+    "early warning", "phải thu", "quá hạn",
+})
+
+# Generic onboarding/system-help phrases — match workflow_help without any topic keyword.
+_GENERIC_WORKFLOW_HELP_KW = frozenset({
+    "sử dụng hệ thống", "dùng để làm gì", "bắt đầu từ đâu",
+    "get started", "how to use", "help me use",
+    "tính năng gì", "màn hình chính",
+    "làm sao để sử dụng", "hướng dẫn sử dụng",
+    "hệ thống này dùng", "hệ thống này làm",
+})
+
+# Kept for backward-compatibility; no longer used in detect_intent.
+_WORKFLOW_HELP_KW = _WORKFLOW_HELP_ACTION_KW | _WORKFLOW_HELP_TOPIC_KW
 
 
 def _is_early_warning_question(q: str) -> bool:
@@ -1795,6 +2132,50 @@ def _is_highest_risky_debt_question(q: str) -> bool:
     if any(kw in q for kw in _RISK_LIST_KW):
         return False
     return any(kw in q for kw in _HIGHEST_RISKY_DEBT_KW)
+
+
+def is_workflow_help_question(question: str) -> bool:
+    """
+    True when the question asks HOW to use a feature / navigate the system.
+
+    Two paths to workflow_help:
+      A. Generic onboarding  — _GENERIC_WORKFLOW_HELP_KW match alone is enough.
+         Examples: "hướng dẫn sử dụng hệ thống", "bắt đầu từ đâu?", "how to use"
+      B. Business workflow   — BOTH a help/action keyword AND a topic keyword required.
+         Examples: "làm sao xem khách hàng rủi ro", "cách export báo cáo"
+
+    Pure business questions (topic only, no help intent) are NOT matched.
+    """
+    q = unicodedata.normalize("NFC", question).lower()
+
+    # Path A: generic onboarding / system-level help
+    matched_generic = next((k for k in _GENERIC_WORKFLOW_HELP_KW if k in q), None)
+    if matched_generic:
+        print(
+            "[TRACE_WORKFLOW_HELP_GENERIC]"
+            f" question={ascii(question)}"
+            f" matched_generic_keyword={ascii(matched_generic)}"
+            " decision=workflow_help",
+            flush=True,
+        )
+        return True
+
+    # Path B: business workflow help — requires BOTH action AND topic
+    matched_action = next((k for k in _WORKFLOW_HELP_ACTION_KW if k in q), None)
+    if not matched_action:
+        return False
+    matched_topic = next((k for k in _WORKFLOW_HELP_TOPIC_KW if k in q), None)
+    if not matched_topic:
+        return False
+    print(
+        "[TRACE_WORKFLOW_HELP_DETECTION]"
+        f" question={ascii(question)}"
+        f" matched_help_keyword={ascii(matched_action)}"
+        f" matched_topic={ascii(matched_topic)}"
+        " decision=workflow_help",
+        flush=True,
+    )
+    return True
 
 
 def detect_risk_mode(question: str) -> str:
@@ -1841,6 +2222,7 @@ def detect_intent(question: str) -> str:
     Intent meanings (never match a specific wording, match the concept):
       low_risk            — safest / least-risk customers, trustworthy payers
       expected_loss       — expected loss value, tổn thất kỳ vọng
+      workflow_help       — user asking HOW to use a feature (navigation/tutorial)
       revenue_forecast    — future revenue, forecast, predict, next period
       industry_risk       — sector/industry-level risky debt aggregation
       single_top_customer — THE one highest-risk customer (singular superlative)
@@ -1852,9 +2234,13 @@ def detect_intent(question: str) -> str:
       general             — catch-all
 
     Priority order (highest first):
-      low_risk > expected_loss > revenue_forecast > industry_risk
-      > single_top_customer > risk_customer
+      low_risk > expected_loss > early_warning_30d > workflow_help
+      > revenue_forecast > industry_risk > single_top_customer > risk_customer
       > urgent_alerts > followup_analysis > receivable_analysis > alerts > general
+
+    NOTE: workflow_help MUST be checked before revenue_forecast, risk_customer,
+    receivable_analysis, and followup_analysis so "Làm thế nào để xem khách hàng
+    rủi ro?" routes to workflow_help and not risk_customer.
 
     NOTE: industry_risk MUST be checked before risk_customer.
     "Nhóm ngành rủi ro cao?" contains "rủi ro" (_RISK_CUSTOMER_KW)
@@ -1880,6 +2266,13 @@ def detect_intent(question: str) -> str:
     #      but the intent is predictive overdue risk, not revenue projection.
     if _is_early_warning_question(q):
         return "early_warning_30d"
+
+    # 2.6. Workflow help — HOW-TO questions that also contain a business topic.
+    #      MUST come before revenue_forecast, risk_customer, receivable_analysis,
+    #      and followup_analysis so "Làm thế nào để xem khách hàng rủi ro?" routes
+    #      here instead of being absorbed by a domain keyword check.
+    if is_workflow_help_question(question):
+        return "workflow_help"
 
     # 3. Revenue / forecast — check before risk so "doanh thu cao nhất" goes here, not risk
     if any(k in q for k in _REVENUE_KW):
@@ -2053,7 +2446,7 @@ def build_revenue_context(df: pd.DataFrame, latest: pd.DataFrame, display_year: 
 def build_risk_context(df: pd.DataFrame, latest: pd.DataFrame, display_year: int) -> str:
     """Top 5 khách hàng rủi ro cao — chỉ dùng khi intent=risk_customer."""
     parts    = [f"[Khách hàng rủi ro — Năm {display_year}]"]
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest)
     n_kh     = len(latest)
 
     if not risk_col or n_kh == 0:
@@ -2084,11 +2477,13 @@ def build_risk_explanation_context(facts: dict, display_year: int) -> str:
     Context cho LLM để GIẢI THÍCH top risk customer đã được backend xác định.
     LLM không được tự chọn/xếp hạng — chỉ diễn giải facts đã có.
     """
-    name    = facts["customer_name"]
-    score   = facts["risk_score"]
-    overdue = facts["overdue_days"]
-    debt_fmt = facts["total_debt_fmt"]
-    reasons  = facts["reasons"]
+    name     = facts.get("customer_name", "Khách hàng không xác định")
+    score    = _safe_risk_score_from_dict(facts)
+    overdue  = facts.get("overdue_days", 0)
+    debt_fmt = facts.get("total_debt_fmt", "—")
+    # "reasons" is the legacy key; new path uses risk_factors.main_drivers
+    _rf      = facts.get("risk_factors", {}) or {}
+    reasons  = facts.get("reasons", _rf.get("main_drivers", []))
     action   = facts.get("action_suggestion", "")
 
     lines = [
@@ -2223,7 +2618,7 @@ def build_general_context(
     total_out   = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
     total_sales = float(df["total_sales"].sum())     if "total_sales"  in df.columns    else 0.0
 
-    risk_col  = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col  = _resolve_risk_score_col(latest)
     high_risk = int((latest[risk_col] >= 70).sum()) if risk_col else 0
 
     parts.append(f"KH: {n_kh} | Dư nợ: {_fmt_bn(total_out)} | DS: {_fmt_bn(total_sales)}")
@@ -2633,7 +3028,7 @@ def _fallback_answer(
     """
     total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
     n_kh      = len(latest)
-    risk_col  = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col  = _resolve_risk_score_col(latest)
     high_risk = int((latest[risk_col] >= 70).sum()) if risk_col else 0
     critical  = int((latest[risk_col] >= 85).sum()) if risk_col else 0
 
@@ -2973,7 +3368,8 @@ def _fallback_answer(
         )
         logger.info(
             "[local_mart] single_top_customer: name=%s score_display=%d",
-            top_facts["customer_name"], top_facts.get("score_display", top_facts["risk_score"]),
+            top_facts.get("customer_name", "?"),
+            top_facts.get("score_display", _safe_risk_score_from_dict(top_facts)),
         )
         return result
 
@@ -3082,7 +3478,7 @@ def _engine_compute_facts(
     LLM KHÔNG được tự tính lại các số liệu này.
     """
     if intent in ("risk_customer", "single_top_customer"):
-        risk_col        = "risk_score_100" if "risk_score_100" in latest.columns else None
+        risk_col        = _resolve_risk_score_col(latest)
         high_risk_count = int((latest[risk_col] >= 70).sum()) if risk_col else 0
         high_risk_list  = get_high_risk_customer_list(latest, top_n=10)
         risk_groups     = _compute_risk_groups(latest)
@@ -3137,12 +3533,15 @@ def _engine_compute_facts(
         )
         return facts
     if intent == "risk_debt_amount":
-        risk_col        = "risk_score_100" if "risk_score_100" in latest.columns else None
+        risk_col        = _resolve_risk_score_col(latest, context="collection")
         high_risk_count = int((latest[risk_col] >= 70).sum()) if risk_col else 0
         risky_debt = (
             float(latest.loc[latest[risk_col] >= 70, "outstanding"].sum())
             if risk_col and "outstanding" in latest.columns else 0.0
         )
+        if not risk_col:
+            print("[TRACE_COPILOT_KEYERROR_RECOVERY] risk_debt_amount: no risk col found, "
+                  "returning no-data fallback", flush=True)
         print(f"[TRACE_RISK_MODE] mode=risk_debt_amount risky_debt={_fmt_bn(risky_debt)} "
               f"high_risk_count={high_risk_count}", flush=True)
         logger.info("[TRACE_RISK_MODE] mode=risk_debt_amount risky_debt=%s high_risk_count=%d",
@@ -3153,7 +3552,7 @@ def _engine_compute_facts(
             "high_risk_count": high_risk_count,
         }
     if intent == "credit_policy":
-        risk_col        = "risk_score_100" if "risk_score_100" in latest.columns else None
+        risk_col        = _resolve_risk_score_col(latest, context="collection")
         high_risk_count = int((latest[risk_col] >= 70).sum()) if risk_col else 0
         high_risk_list  = get_high_risk_customer_list(latest, top_n=10)
         risky_debt = (
@@ -3249,14 +3648,32 @@ def _engine_compute_facts(
             flush=True,
         )
 
+        # Always include customer-level fallback data so the answer builder can
+        # provide something useful even when no industry column exists.
+        risk_col_ind = _resolve_risk_score_col(latest, context="collection")
+        high_risk_count_ind = int((latest[risk_col_ind] >= 70).sum()) if risk_col_ind else 0
+        high_risk_list_ind  = get_high_risk_customer_list(latest, top_n=5)
+        risky_debt_ind = (
+            float(latest.loc[latest[risk_col_ind] >= 70, "outstanding"].sum())
+            if risk_col_ind and "outstanding" in latest.columns else (
+                float(latest.loc[latest[risk_col_ind] >= 70, "collection_gap"].sum())
+                if risk_col_ind and "collection_gap" in latest.columns else 0.0
+            )
+        )
+
         return {
-            "source":           source,
-            "industry_col":     industry_col,
-            "groups":           groups,
-            "total_risky":      total_risky,
-            "total_risky_fmt":  _fmt_bn(total_risky),
-            "total_portfolio":  total_portfolio,
-            "has_risky_data":   has_risky_data,
+            "source":            source,
+            "industry_col":      industry_col,
+            "groups":            groups,
+            "total_risky":       total_risky,
+            "total_risky_fmt":   _fmt_bn(total_risky),
+            "total_portfolio":   total_portfolio,
+            "has_risky_data":    has_risky_data,
+            # customer-level fallback for when industry col is absent
+            "high_risk_count":   high_risk_count_ind,
+            "high_risk_list":    high_risk_list_ind,
+            "risky_debt":        risky_debt_ind,
+            "risky_debt_fmt":    _fmt_bn(risky_debt_ind),
         }
 
     if intent in ("debt", "receivable_analysis"):
@@ -3266,7 +3683,7 @@ def _engine_compute_facts(
     if intent in ("tasks", "followup_analysis"):
         return {"tasks": get_task_summary(tasks)}
     if intent == "urgent_alerts":
-        risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+        risk_col = _resolve_risk_score_col(latest, context="collection")
         high_risk_count = int((latest[risk_col] >= 70).sum()) if risk_col else 0
         risky_debt = (
             float(latest.loc[latest[risk_col] >= 70, "outstanding"].sum())
@@ -3314,9 +3731,16 @@ def _engine_compute_facts(
                     "expected_loss":      el_val,
                     "expected_loss_fmt":  _fmt_bn(el_val),
                     "pct_of_total":       round(el_val / total_el * 100, 1) if total_el > 0 else 0.0,
-                    "risk_score":         int(row.get("risk_score_100", 0)) if "risk_score_100" in row.index else 0,
+                    "risk_score": _safe_risk_score_from_dict(
+                        {c: row.get(c) for c in ("risk_score_100", "collection_risk_score",
+                                                   "behavioral_warning_score") if c in row.index}
+                    ),
                 })
         return {"expected_loss": exp, "contributors": contribs}
+    # workflow_help — no data needed; pass question so _build_workflow_help_answer can pick topic
+    if intent == "workflow_help":
+        return {"question": question}
+
     # general
     total_out = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 0.0
     return {
@@ -3349,6 +3773,7 @@ def _format_highest_risky_debt_customer(customer: dict) -> dict:
     overdue       = customer.get("overdue_days", 0)
     score_display = customer.get("score_display", customer.get("score", 0))
     main_signal   = customer.get("main_signal", "—")
+    raw_debt      = float(customer.get("debt", 0.0))
 
     overdue_line = (
         f"Quá hạn {overdue} ngày kể từ lần thanh toán cuối"
@@ -3356,7 +3781,36 @@ def _format_highest_risky_debt_customer(customer: dict) -> dict:
         else "Chưa ghi nhận khoản quá hạn xác nhận"
     )
 
-    lines = [
+    # All recommendation text comes from collection_recommendation_engine — no hardcoded actions.
+    _crec: dict | None = None
+    try:
+        from services.collection_recommendation_engine import generate_collection_recommendations as _gen_crec
+        _crec = _gen_crec({
+            "display_score":        score_display,
+            "overdue_days":         overdue,
+            "overdue_amount":       0.0,
+            "outstanding":          raw_debt,
+            "customer_type":        _detect_customer_type(name),
+            "overdue_status":       "known_zero" if overdue == 0 else "estimated",
+            "trend_severity":       "high" if score_display >= 85 else ("medium" if score_display >= 70 else "low"),
+            "payment_deterioration": None,
+        })
+    except Exception as _exc:
+        logger.debug("[TRACE_COPILOT_RECOMMENDATION_SOURCE] highest_risky_debt engine skip: %s", _exc)
+
+    monitoring_only = _crec.get("monitoring_only", False) if _crec else False
+    print(
+        f"[TRACE_COPILOT_RECOMMENDATION_SOURCE] source=collection_recommendation_engine "
+        f"monitoring_only={monitoring_only} customer={name} debt={raw_debt:.0f}",
+        flush=True,
+    )
+    logger.info(
+        "[TRACE_COPILOT_RECOMMENDATION_SOURCE] mode=highest_risky_debt monitoring_only=%s "
+        "customer=%s debt=%.0f score=%d",
+        monitoring_only, name, raw_debt, score_display,
+    )
+
+    lines: list[str] = [
         f"Khách hàng có dư nợ cần ưu tiên theo dõi nhất là: {name}",
         "",
         f"- Dư nợ khách hàng: {debt_fmt}",
@@ -3365,10 +3819,23 @@ def _format_highest_risky_debt_customer(customer: dict) -> dict:
         f"- Điểm cảnh báo AI: {score_display}/100",
         f"- Lý do chính: {main_signal}",
         "",
-        "Khuyến nghị:",
-        "- Theo dõi kế hoạch thanh toán",
-        "- Hạn chế tăng hạn mức bán chịu",
-        "- Ưu tiên xác nhận công nợ",
+    ]
+
+    if monitoring_only:
+        lines += [
+            "Khách hàng hiện chưa phát sinh công nợ cần thu hồi.",
+            "Chưa cần follow-up thu hồi công nợ ở thời điểm hiện tại.",
+            "",
+            "Theo dõi định kỳ:",
+        ]
+        for _act in (_crec.get("recommended_actions", []) if _crec else []):
+            lines.append(f"- {_act}")
+    else:
+        lines.append("Khuyến nghị:")
+        for _act in (_crec.get("recommended_actions", []) if _crec else []):
+            lines.append(f"- {_act}")
+
+    lines += [
         "",
         "Lưu ý: Đây là chỉ báo cảnh báo nội bộ, không phải đánh giá tín dụng.",
     ]
@@ -3514,8 +3981,8 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
             ml_results = _ew_predict(latest)
             if ml_results:
                 top = ml_results[0]
-                prob_pct      = float(top["probability_30d"])
-                warning_band  = top["warning_band_vn"]
+                prob_pct      = float(top.get("probability_30d", 0.0))
+                warning_band  = top.get("warning_band_vn", "Thấp")
                 factors_raw   = top.get("top_contributing_factors", [])
 
                 # Find matching mart row for additional details
@@ -3531,7 +3998,11 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
                     mrow = mart_row.iloc[0]
                     delay_days  = int(_get_delay_scalar(mrow))
                     outstanding = float(pd.to_numeric(mrow.get("outstanding", 0), errors="coerce") or 0.0)
-                    base_score  = int(pd.to_numeric(mrow.get("risk_score_100", 0), errors="coerce") or 0)
+                    _base_col   = next((c for c in ("risk_score_100", "collection_risk_score",
+                                                        "behavioral_warning_score")
+                                         if c in mrow.index), None)
+                    base_score  = int(pd.to_numeric(mrow.get(_base_col, 0) if _base_col else 0,
+                                                    errors="coerce") or 0)
                     ctype       = _detect_customer_type(str(cname))
                 else:
                     delay_days  = 0
@@ -3561,30 +4032,60 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
                     signals.insert(0, f"Thời gian chậm thanh toán gần đây: {delay_days} ngày")
                 signals = signals[:4]
 
-                # Suggested actions
-                total_out  = float(latest["outstanding"].sum()) if "outstanding" in latest.columns else 1.0
-                median_out = float(latest["outstanding"].median()) if "outstanding" in latest.columns else 0.0
-                actions: list[str] = ["Theo dõi lịch thanh toán trong 48h"]
-                if outstanding >= median_out * 1.5:
-                    actions.append("Hạn chế tăng hạn mức bán chịu")
-                actions.append("Xác nhận kế hoạch thanh toán trước khi mở thêm công nợ")
-                if delay_days > 15:
-                    actions.append("Liên hệ trực tiếp để nắm rõ lý do chậm thanh toán")
+                # Suggested actions — sourced from collection_recommendation_engine only.
+                _ml_crec: dict | None = None
+                try:
+                    from services.collection_recommendation_engine import generate_collection_recommendations as _gen_crec
+                    _ml_crec = _gen_crec({
+                        "display_score":        base_score,
+                        "overdue_days":         delay_days,
+                        "overdue_amount":       0.0,
+                        "outstanding":          outstanding,
+                        "customer_type":        ctype,
+                        "overdue_status":       "known_zero" if delay_days == 0 else "estimated",
+                        "trend_severity":       "high" if base_score >= 85 else ("medium" if base_score >= 70 else "low"),
+                        "payment_deterioration": None,
+                    })
+                except Exception as _exc:
+                    logger.debug("[TRACE_COPILOT_RECOMMENDATION_SOURCE] ml_ew engine skip: %s", _exc)
+
+                _ml_monitoring = _ml_crec.get("monitoring_only", False) if _ml_crec else False
+                print(
+                    f"[TRACE_COPILOT_RECOMMENDATION_SOURCE] source=collection_recommendation_engine "
+                    f"monitoring_only={_ml_monitoring} customer={cname} debt={outstanding:.0f}",
+                    flush=True,
+                )
+                actions: list[str] = (
+                    _ml_crec.get("recommended_actions", [])
+                    if _ml_crec
+                    else ["Theo dõi lịch thanh toán định kỳ"]
+                )
+
+                # Enrich with rich factor objects for copilot explainability section
+                rich_explain = {}
+                try:
+                    rich_explain = _ew_explain_customer(latest, cname or cid, n_top=3)
+                except Exception:
+                    pass
+                rich_factors = rich_explain.get("top_contributing_factors", [])
 
                 return {
                     "top_warning": {
-                        "customer_name":           cname,
-                        "current_overdue_status":  delay_days,
-                        "early_warning_score":     round(prob_pct, 1),
-                        "warning_band":            warning_band,
-                        "days_since_last_payment": delay_days,
-                        "current_outstanding":     outstanding,
-                        "current_outstanding_fmt": _fmt_bn(outstanding),
-                        "base_risk_score":         base_score,
-                        "customer_type":           ctype,
-                        "normalization_note":      norm_note,
-                        "signals":                 signals,
-                        "suggested_preventive_actions": actions,
+                        "customer_name":                 cname,
+                        "current_overdue_status":        delay_days,
+                        "early_warning_score":           round(prob_pct, 1),
+                        "warning_band":                  warning_band,
+                        "days_since_last_payment":       delay_days,
+                        "current_outstanding":           outstanding,
+                        "current_outstanding_fmt":       _fmt_bn(outstanding),
+                        "base_risk_score":               base_score,
+                        "customer_type":                 ctype,
+                        "normalization_note":            norm_note,
+                        "signals":                       signals,
+                        "suggested_preventive_actions":  actions,
+                        "top_contributing_factors_rich": rich_factors,
+                        "data_coverage":                 top.get("data_coverage"),
+                        "monitoring_only":               _ml_monitoring,
                     },
                     "warning_list": [],
                     "is_rule_based": False,
@@ -3602,7 +4103,7 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
 
     # ── Rule-based fallback ───────────────────────────────────────────────────
 
-    risk_col = "risk_score_100" if "risk_score_100" in latest.columns else None
+    risk_col = _resolve_risk_score_col(latest, context="early_warning")
     out_col  = "outstanding"    if "outstanding"    in latest.columns else None
     prob_col = "risk_probability" if "risk_probability" in latest.columns else None
 
@@ -3748,13 +4249,34 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
     # Limit to 4 signals to keep answer concise
     signals = signals[:4]
 
-    # Suggested preventive actions tailored to the risk profile
-    actions: list[str] = ["Theo dõi lịch thanh toán trong 48h"]
-    if outstanding >= median_out * 1.5:
-        actions.append("Hạn chế tăng hạn mức bán chịu")
-    actions.append("Xác nhận kế hoạch thanh toán trước khi mở thêm công nợ")
-    if delay_days > 15:
-        actions.append("Liên hệ trực tiếp để nắm rõ lý do chậm thanh toán")
+    # Suggested preventive actions — sourced from collection_recommendation_engine only.
+    _rb_crec: dict | None = None
+    try:
+        from services.collection_recommendation_engine import generate_collection_recommendations as _gen_crec
+        _rb_crec = _gen_crec({
+            "display_score":        base_score,
+            "overdue_days":         delay_days,
+            "overdue_amount":       0.0,
+            "outstanding":          outstanding,
+            "customer_type":        customer_type,
+            "overdue_status":       "known_zero" if delay_days == 0 else "estimated",
+            "trend_severity":       "high" if base_score >= 85 else ("medium" if base_score >= 70 else "low"),
+            "payment_deterioration": None,
+        })
+    except Exception as _exc:
+        logger.debug("[TRACE_COPILOT_RECOMMENDATION_SOURCE] rule_based_ew engine skip: %s", _exc)
+
+    _rb_monitoring = _rb_crec.get("monitoring_only", False) if _rb_crec else False
+    print(
+        f"[TRACE_COPILOT_RECOMMENDATION_SOURCE] source=collection_recommendation_engine "
+        f"monitoring_only={_rb_monitoring} customer={_safe_name(top)} debt={outstanding:.0f}",
+        flush=True,
+    )
+    actions: list[str] = (
+        _rb_crec.get("recommended_actions", [])
+        if _rb_crec
+        else ["Theo dõi lịch thanh toán định kỳ"]
+    )
 
     return {
         "top_warning": {
@@ -3770,6 +4292,7 @@ def _build_early_warning_facts(latest: pd.DataFrame) -> dict:
             "normalization_note":      norm_note,
             "signals":                 signals,
             "suggested_preventive_actions": actions,
+            "monitoring_only":         _rb_monitoring,
         },
         "warning_list": [],
         "is_rule_based": True,
@@ -3819,11 +4342,11 @@ def _format_early_warning_answer(facts: dict) -> dict:
             "source": "engine:early_warning_30d",
         }
 
-    name            = top["customer_name"]
-    overdue_days    = top["current_overdue_status"]
-    warning_band    = top["warning_band"]
-    ew_score        = top["early_warning_score"]
-    outstanding_fmt = top["current_outstanding_fmt"]
+    name            = top.get("customer_name", "Khách hàng không xác định")
+    overdue_days    = top.get("current_overdue_status", top.get("days_since_last_payment", 0)) or 0
+    warning_band    = top.get("warning_band", "Chưa xác định")
+    ew_score        = float(top.get("early_warning_score", top.get("probability_30d", 0.0)) or 0.0)
+    outstanding_fmt = top.get("current_outstanding_fmt", "—")
     signals         = top.get("signals", [])
     actions         = top.get("suggested_preventive_actions", [])
 
@@ -3842,6 +4365,19 @@ def _format_early_warning_answer(facts: dict) -> dict:
             lines.append(f"- {signal}")
         lines.append("")
 
+    # 2b. Explainability section — show top contributing factors without raw feature names
+    top_factors_raw = top.get("top_contributing_factors_rich", [])
+    if top_factors_raw:
+        lines.append("Lý do cảnh báo chính:")
+        for f in top_factors_raw[:3]:
+            label = f.get("label_vi", "")
+            pct   = f.get("contribution_pct", 0)
+            direction = f.get("impact_direction", "increase")
+            sign  = "+" if direction == "increase" else "-"
+            if label:
+                lines.append(f"- {sign}{pct:.0f}%  {label}")
+        lines.append("")
+
     # 3. Warning assessment
     lines.append(f"Mức cảnh báo 30 ngày tới: {warning_band}")
     if is_ml:
@@ -3858,8 +4394,18 @@ def _format_early_warning_answer(facts: dict) -> dict:
         lines.append(norm_note)
         lines.append("")
 
-    # 4. Recommended actions
-    if actions:
+    # 4. Recommended actions — sourced from collection_recommendation_engine via top dict.
+    _ew_monitoring = top.get("monitoring_only", False)
+    if _ew_monitoring:
+        lines += [
+            "Khách hàng hiện chưa phát sinh công nợ cần thu hồi.",
+            "Chưa cần follow-up thu hồi công nợ ở thời điểm hiện tại.",
+            "",
+            "Theo dõi định kỳ:",
+        ]
+        for act in actions:
+            lines.append(f"- {act}")
+    elif actions:
         lines.append("Khuyến nghị:")
         for act in actions:
             lines.append(f"- {act}")
@@ -3876,6 +4422,19 @@ def _format_early_warning_answer(facts: dict) -> dict:
             "Lưu ý: Mức xác suất trên là ước tính nội bộ từ quy tắc cảnh báo, "
             "chưa phải đầu ra trực tiếp từ mô hình dự báo."
         )
+
+    # 6. Data coverage disclaimer (when coverage is limited)
+    coverage = top.get("data_coverage") or {}
+    cov_months = int(coverage.get("available_months", 999))
+    cov_label  = coverage.get("coverage_label", "")
+    try:
+        from services.data_coverage import build_coverage_disclaimer as _cov_disclaimer
+        disclaimer = _cov_disclaimer(cov_months, cov_label)
+    except ImportError:
+        disclaimer = None
+    if disclaimer:
+        lines.append("")
+        lines.append(disclaimer)
 
     overdue_display = f"{overdue_days} ngày" if overdue_days > 0 else "Chưa quá hạn"
     prob_label = "Xác suất dự báo (ML)" if is_ml else "Xác suất ước tính"
@@ -3907,7 +4466,7 @@ def _format_single_top_customer(
     source_path: str = "engine:risk",
 ) -> dict:
     """Format a single top-customer deep-dive answer."""
-    score_display = top.get("score_display", top["risk_score"])
+    score_display = top.get("score_display", _safe_risk_score_from_dict(top))
     label         = top.get("risk_label", "cao" if score_display >= 70 else "trung bình")
     overdue       = top.get("overdue_days", 0)
     ai_signal     = top.get("ai_signal_level", "Cao")
@@ -3926,12 +4485,14 @@ def _format_single_top_customer(
         else "Chưa ghi nhận khoản quá hạn"
     )
 
+    _cname    = top.get("customer_name", "Khách hàng không xác định")
+    _debt_fmt = top.get("total_debt_fmt", "—")
     lines = [
-        f"Khách hàng ưu tiên theo dõi: {top['customer_name']}",
+        f"Khách hàng ưu tiên theo dõi: {_cname}",
         "",
         "Tóm tắt rủi ro:",
         f"- Ưu tiên thu hồi: {plabel}",
-        f"- Dư nợ: {top['total_debt_fmt']}  |  Rủi ro tài chính: {fexposure}",
+        f"- Dư nợ: {_debt_fmt}  |  Rủi ro tài chính: {fexposure}",
         f"- Trạng thái quá hạn: {overdue_line}",
         f"- Mức tín hiệu AI: {ai_signal}",
         f"- Điểm cảnh báo AI: {score_display}/100 ({label}{score_note})",
@@ -3952,13 +4513,62 @@ def _format_single_top_customer(
     if action:
         lines += ["", f"Đề xuất hành động: {action}"]
 
+    # Recommendation block — sourced exclusively from collection_recommendation_engine.
+    _crec = top.get("collection_recommendation")
+    if _crec is None:
+        try:
+            from services.collection_recommendation_engine import generate_collection_recommendations as _gen_crec
+            _crec = _gen_crec({
+                "display_score":        score_display,
+                "overdue_days":         overdue,
+                "overdue_amount":       0.0,
+                "outstanding":          debt_val,
+                "customer_type":        _detect_customer_type(top.get("customer_name", "")),
+                "overdue_status":       "known_zero" if overdue == 0 else "estimated",
+                "trend_severity":       "high" if score_display >= 85 else ("medium" if score_display >= 70 else "low"),
+                "payment_deterioration": any(
+                    d in drivers
+                    for d in ["Tần suất thanh toán chưa ổn định", "Xu hướng thu hồi cần theo dõi"]
+                ),
+            })
+        except Exception as _exc:
+            logger.debug("[TRACE_COPILOT_RECOMMENDATION_SOURCE] single_top engine skip: %s", _exc)
+
+    _monitoring_only = _crec.get("monitoring_only", False) if _crec else False
+    print(
+        f"[TRACE_COPILOT_RECOMMENDATION_SOURCE] source=collection_recommendation_engine "
+        f"monitoring_only={_monitoring_only} customer={top.get('customer_name', '')} "
+        f"debt={debt_val:.0f}",
+        flush=True,
+    )
+    logger.info(
+        "[TRACE_COPILOT_RECOMMENDATION_SOURCE] mode=single_top monitoring_only=%s "
+        "customer=%s debt=%.0f score=%d",
+        _monitoring_only, top.get("customer_name", ""), debt_val, score_display,
+    )
+
+    if _monitoring_only:
+        lines += [
+            "",
+            "Khách hàng hiện chưa phát sinh công nợ cần thu hồi.",
+            "Chưa cần follow-up thu hồi công nợ ở thời điểm hiện tại.",
+            "",
+            "Theo dõi định kỳ:",
+        ]
+        for _act in (_crec.get("recommended_actions", []) if _crec else []):
+            lines.append(f"- {_act}")
+    elif _crec and _crec.get("recommended_actions"):
+        lines += ["", "Khuyến nghị:"]
+        for _act in _crec["recommended_actions"]:
+            lines.append(f"- {_act}")
+
     lines += ["", "Lưu ý: Đây là chỉ báo cảnh báo nội bộ, không phải đánh giá tín dụng."]
 
     overdue_value = f"{overdue} ngày" if overdue > 0 else "Chưa ghi nhận"
     items = [
-        {"label": "KH ưu tiên theo dõi",  "value": top["customer_name"]},
+        {"label": "KH ưu tiên theo dõi",  "value": top.get("customer_name", "N/A")},
         {"label": "Ưu tiên thu hồi",       "value": plabel},
-        {"label": "Dư nợ",                 "value": top["total_debt_fmt"]},
+        {"label": "Dư nợ",                 "value": top.get("total_debt_fmt", "—")},
         {"label": "Rủi ro tài chính",      "value": fexposure},
         {"label": "Trạng thái quá hạn",    "value": overdue_value},
     ]
@@ -4092,11 +4702,24 @@ def format_risk_customer_answer(
     risky_debt_fmt  = facts.get("risky_debt_fmt", "")
 
     if not top:
+        print(
+            f"[TRACE_COPILOT_ROUTE_RESTORED] format_risk_customer_answer: "
+            f"top_customer=None mode={mode} intent={mode} fallback_used=True",
+            flush=True,
+        )
+        if high_risk_list:
+            return _format_risk_customer_list(
+                high_risk_count, high_risk_list, risk_groups, risky_debt_fmt, role,
+            )
         return {
-            "answer": "Chưa đủ dữ liệu để xác định khách hàng cần theo dõi. Vui lòng cập nhật mart.",
+            "answer": (
+                "Hiện tại không xác định được khách hàng rủi ro cao nhất. "
+                "Tất cả khách hàng trong danh mục có trạng thái công nợ bình thường "
+                "hoặc chưa đủ dữ liệu thu hồi."
+            ),
             "items": [], "has_action": False,
             "suggested_questions": _default_suggested(role),
-            "source": "engine:risk",
+            "source": "engine:risk:no_collection_data",
         }
 
     if mode == "single_top_customer":
@@ -4142,11 +4765,32 @@ def format_risk_answer(
     if mode in ("highest_risk_score_customer", "single_top_customer"):
         top = facts.get("top_customer")
         if not top:
+            high_risk_list  = facts.get("high_risk_list", [])
+            high_risk_count = facts.get("high_risk_count", 0)
+            risk_groups     = facts.get("risk_groups", {})
+            risky_debt_fmt  = facts.get("risky_debt_fmt", "")
+            print(
+                f"[TRACE_COPILOT_ROUTE_RESTORED] mode={mode} top_customer=None "
+                f"intent={mode} fallback_used=True high_risk_list={len(high_risk_list)}",
+                flush=True,
+            )
+            logger.info(
+                "[TRACE_COPILOT_ROUTE_RESTORED] mode=%s top_customer missing, "
+                "trying high_risk_list (len=%d)", mode, len(high_risk_list),
+            )
+            if high_risk_list:
+                return _format_risk_customer_list(
+                    high_risk_count, high_risk_list, risk_groups, risky_debt_fmt, role,
+                )
             return {
-                "answer": "Chưa đủ dữ liệu để xác định khách hàng có điểm rủi ro cao nhất.",
+                "answer": (
+                    "Hiện tại không xác định được khách hàng rủi ro cao nhất. "
+                    "Tất cả khách hàng trong danh mục có trạng thái công nợ bình thường "
+                    "hoặc chưa đủ dữ liệu thu hồi."
+                ),
                 "items": [], "has_action": False,
                 "suggested_questions": _default_suggested(role),
-                "source": source_path,
+                "source": f"{source_path}:no_collection_data",
             }
         return _format_single_top_customer(top, display_year, role, source_path=source_path)
 
@@ -4224,6 +4868,179 @@ def format_risk_answer(
     )
 
 
+# ─── Workflow guide definitions ──────────────────────────────────────────────
+
+_WORKFLOW_GUIDES: dict[str, dict] = {
+    "risk_customers": {
+        "title": "Xem & quản lý khách hàng rủi ro",
+        "description": "Theo dõi danh sách khách hàng có tín hiệu rủi ro cao và lên kế hoạch thu hồi.",
+        "steps": [
+            "Vào trang Khách hàng rủi ro qua menu hoặc nút bên dưới.",
+            "Xem điểm rủi ro và dư nợ của từng khách hàng.",
+            "Nhấn vào tên khách hàng để xem phân tích chi tiết và tín hiệu cảnh báo.",
+            "Tạo task thu hồi cho khách hàng ưu tiên nhất.",
+        ],
+        "actions": [
+            {"label": "Khách hàng rủi ro", "route": "/dashboard/risk-customers"},
+            {"label": "AI Command Center", "route": "/dashboard/ai-command-center"},
+        ],
+        "related_questions": [
+            "Khách hàng nào rủi ro cao nhất hiện tại?",
+            "Tổng dư nợ nhóm rủi ro cao là bao nhiêu?",
+            "Khách hàng nào cần ưu tiên thu hồi nhất?",
+        ],
+    },
+    "revenue_forecast": {
+        "title": "Xem dự báo doanh thu",
+        "description": "Theo dõi xu hướng và dự báo doanh thu theo tháng/quý.",
+        "steps": [
+            "Vào trang Dự báo doanh thu qua menu hoặc nút bên dưới.",
+            "Chọn kỳ xem: tháng tới, quý tới, hoặc toàn năm.",
+            "So sánh doanh thu thực tế và dự báo AI theo biểu đồ.",
+            "Xem các khách hàng ảnh hưởng nhiều nhất đến doanh thu.",
+        ],
+        "actions": [
+            {"label": "Dự báo doanh thu", "route": "/dashboard/revenue-forecast"},
+            {"label": "Dashboard chính", "route": "/dashboard/ai-command-center"},
+        ],
+        "related_questions": [
+            "Doanh thu dự báo tháng tới là bao nhiêu?",
+            "Khách hàng nào ảnh hưởng nhiều nhất đến doanh thu?",
+            "Xu hướng doanh thu 3 tháng gần nhất như thế nào?",
+        ],
+    },
+    "ar_aging": {
+        "title": "Xem báo cáo công nợ (AR Aging)",
+        "description": "Phân tích công nợ theo kỳ hạn: ≤30 ngày, 31–60 ngày, 61–90 ngày, >90 ngày.",
+        "steps": [
+            "Vào trang AR Aging qua menu hoặc nút bên dưới.",
+            "Chọn kỳ báo cáo và lọc theo khách hàng hoặc ngành.",
+            "Xem bảng phân bổ công nợ theo dải kỳ hạn.",
+            "Xuất báo cáo Excel để chia sẻ hoặc lưu trữ.",
+        ],
+        "actions": [
+            {"label": "AR Aging", "route": "/dashboard/ar-aging"},
+            {"label": "Báo cáo", "route": "/dashboard/reports"},
+        ],
+        "related_questions": [
+            "Tổng dư nợ quá hạn trên 90 ngày là bao nhiêu?",
+            "Khách hàng nào quá hạn lâu nhất?",
+            "Phân bổ công nợ theo kỳ hạn hiện tại như thế nào?",
+        ],
+    },
+    "follow_up": {
+        "title": "Tạo và quản lý task follow-up",
+        "description": "Lên lịch nhắc nợ, giao việc cho nhóm thu hồi, theo dõi tiến độ.",
+        "steps": [
+            "Vào trang Follow-up qua menu hoặc nút bên dưới.",
+            "Nhấn 'Tạo task' và điền thông tin: khách hàng, ưu tiên, hạn hoàn thành.",
+            "Giao task cho nhân viên phụ trách.",
+            "Theo dõi trạng thái task: Đang chờ / Đang xử lý / Hoàn thành.",
+        ],
+        "actions": [
+            {"label": "Follow-up", "route": "/dashboard/follow-up"},
+            {"label": "Khách hàng rủi ro", "route": "/dashboard/risk-customers"},
+        ],
+        "related_questions": [
+            "Có bao nhiêu task chưa xử lý?",
+            "Khách hàng nào cần liên hệ ngay hôm nay?",
+            "Cách tạo 3 task thu hồi tự động từ AI?",
+        ],
+    },
+    "reports": {
+        "title": "Xuất và xem báo cáo",
+        "description": "Tạo báo cáo tổng hợp, xuất CSV/Excel, chia sẻ với bộ phận liên quan.",
+        "steps": [
+            "Vào trang Báo cáo qua menu hoặc nút bên dưới.",
+            "Chọn loại báo cáo: Tổng quan, Rủi ro, Công nợ, Doanh thu.",
+            "Thiết lập bộ lọc: kỳ, khách hàng, ngành.",
+            "Nhấn 'Xuất Excel' hoặc 'Xuất CSV' để tải về.",
+        ],
+        "actions": [
+            {"label": "Báo cáo", "route": "/dashboard/reports"},
+            {"label": "AR Aging", "route": "/dashboard/ar-aging"},
+        ],
+        "related_questions": [
+            "Xuất báo cáo công nợ như thế nào?",
+            "Báo cáo rủi ro tháng này có gì đáng chú ý?",
+            "Có thể xuất danh sách khách hàng rủi ro ra Excel không?",
+        ],
+    },
+    "general": {
+        "title": "Hướng dẫn sử dụng FIAM Copilot",
+        "description": "FIAM là hệ thống quản lý công nợ và rủi ro tài chính. Dưới đây là các tính năng chính.",
+        "steps": [
+            "Xem tổng quan danh mục tại AI Command Center.",
+            "Theo dõi khách hàng rủi ro và ưu tiên thu hồi tại Risk Customers.",
+            "Phân tích công nợ theo kỳ hạn tại AR Aging.",
+            "Dự báo doanh thu và xu hướng tại Revenue Forecast.",
+            "Tạo và theo dõi task thu hồi tại Follow-up.",
+            "Xuất báo cáo tổng hợp tại Reports.",
+        ],
+        "actions": [
+            {"label": "AI Command Center",  "route": "/dashboard/ai-command-center"},
+            {"label": "Khách hàng rủi ro", "route": "/dashboard/risk-customers"},
+            {"label": "AR Aging",           "route": "/dashboard/ar-aging"},
+            {"label": "Dự báo doanh thu",  "route": "/dashboard/revenue-forecast"},
+        ],
+        "related_questions": [
+            "Khách hàng nào rủi ro cao nhất?",
+            "Tổng dư nợ hiện tại là bao nhiêu?",
+            "Doanh thu dự báo tháng tới?",
+            "Cảnh báo nào cần xử lý gấp?",
+        ],
+    },
+}
+
+
+def _detect_workflow_topic(question: str) -> str:
+    """Return the most relevant workflow guide key for the question."""
+    q = unicodedata.normalize("NFC", question).lower()
+    if any(k in q for k in ("rủi ro", "risk", "nguy kịch", "điểm rủi ro", "khách hàng rủi ro")):
+        return "risk_customers"
+    if any(k in q for k in ("doanh thu", "revenue", "dự báo", "forecast", "dự phóng")):
+        return "revenue_forecast"
+    if any(k in q for k in ("công nợ", "ar aging", "aging", "quá hạn", "kỳ hạn", "debt")):
+        return "ar_aging"
+    if any(k in q for k in ("task", "follow", "nhắc nợ", "liên hệ", "giao việc", "follow-up")):
+        return "follow_up"
+    if any(k in q for k in ("báo cáo", "report", "xuất", "export", "excel", "csv")):
+        return "reports"
+    return "general"
+
+
+def _build_workflow_help_answer(question: str, role: str) -> dict:
+    """Return a structured workflow_help payload instead of plain text."""
+    topic = _detect_workflow_topic(question)
+    guide = _WORKFLOW_GUIDES[topic]
+
+    print(
+        f"[TRACE_WORKFLOW_HELP_CARD] topic={topic} "
+        f"actions={[a['route'] for a in guide['actions']]}",
+        flush=True,
+    )
+    logger.info(
+        "[TRACE_WORKFLOW_HELP_CARD] topic=%s actions=%s",
+        topic, [a["route"] for a in guide["actions"]],
+    )
+
+    return {
+        "type": "workflow_help",
+        "title": guide["title"],
+        "description": guide["description"],
+        "steps": guide["steps"],
+        "actions": guide["actions"],
+        "related_questions": guide["related_questions"],
+        # Standard fields so existing response normalisation doesn't break
+        "answer": guide["description"],
+        "items": [],
+        "has_action": False,
+        "suggested_questions": guide["related_questions"],
+        "source": "engine:workflow_help",
+        "intent": "workflow_help",
+    }
+
+
 # ─── Engine: build deterministic answer from facts ───────────────────────────
 
 def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str) -> dict:
@@ -4281,12 +5098,19 @@ def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str)
 
     # ── risk_customer — list when many, single when few ──────────────────────
     if intent == "risk_customer":
+        high_risk_count = facts.get("high_risk_count", 0)
         logger.info(
             "[engine_answer] risk_customer high_risk_count=%d list_len=%d",
-            facts.get("high_risk_count", 0), len(facts.get("high_risk_list", [])),
+            high_risk_count, len(facts.get("high_risk_list", [])),
         )
+        if high_risk_count > 2:
+            return format_risk_customer_answer(
+                facts, mode="risk_customer_list",
+                display_year=display_year, role=role,
+                intent=intent, source_path="engine:risk_list",
+            )
         return format_risk_customer_answer(
-            facts, mode="risk_customer_list",
+            facts, mode="single_top_customer",
             display_year=display_year, role=role,
             intent=intent, source_path="engine:risk",
         )
@@ -4300,11 +5124,49 @@ def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str)
         has_risky_data  = facts.get("has_risky_data", False)
 
         if source == "none" or not groups:
+            # Industry column absent — explain clearly and still provide customer-level data.
+            high_risk_count = facts.get("high_risk_count", 0)
+            high_risk_list  = facts.get("high_risk_list", [])
+            risky_debt_fmt  = facts.get("risky_debt_fmt", "")
+            lines = [
+                "Dữ liệu hiện tại chưa có trường ngành/industry — "
+                "không thể phân nhóm theo ngành.",
+                "",
+                "Tuy nhiên, theo dữ liệu rủi ro khách hàng hiện có:",
+            ]
+            if high_risk_count > 0:
+                lines.append(f"• {high_risk_count} khách hàng có điểm cảnh báo ≥ 70")
+                if risky_debt_fmt:
+                    lines.append(f"• Tổng dư nợ nhóm này: {risky_debt_fmt}")
+                if high_risk_list:
+                    lines.append("")
+                    lines.append("Khách hàng nổi bật cần theo dõi:")
+                    for c in high_risk_list[:5]:
+                        lines.append(
+                            f"  - {c['customer_name']}: {c['score_display']}/100 "
+                            f"| {c['debt_fmt']} | {c['main_signal']}"
+                        )
+            else:
+                lines.append("• Không có khách hàng nào có điểm cảnh báo ≥ 70 trong dữ liệu hiện tại.")
+            lines += [
+                "",
+                "Gợi ý: Thêm cột 'industry' hoặc 'segment' vào file dữ liệu để "
+                "kích hoạt phân tích theo nhóm ngành.",
+            ]
+            items = [
+                {"label": c["customer_name"][:30], "value": f"{c['score_display']}/100"}
+                for c in high_risk_list[:5]
+            ]
             return {
-                "answer": "Không có dữ liệu ngành để phân tích.",
-                "items": [], "has_action": False,
-                "suggested_questions": _default_suggested(role),
-                "source": "engine:industry_risk",
+                "answer": "\n".join(lines),
+                "items":  items,
+                "has_action": high_risk_count > 0,
+                "suggested_questions": [
+                    "Khách hàng nào rủi ro cao nhất hiện tại?",
+                    "Dư nợ rủi ro cao hiện tại là bao nhiêu?",
+                    "Cảnh báo nào cần xử lý gấp?",
+                ],
+                "source": "engine:industry_risk:no_industry_col",
             }
 
         top      = groups[0]
@@ -4800,6 +5662,11 @@ def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str)
         logger.info("[TRACE_EARLY_WARNING_30D] building answer")
         return _format_early_warning_answer(facts)
 
+    # ── workflow_help — structured guide card, no data required ───────────────
+    if intent == "workflow_help":
+        question = facts.get("question", "")
+        return _build_workflow_help_answer(question, role)
+
     # ── general ────────────────────────────────────────────────────────────────
     dist     = facts.get("risk_distribution", {})
     exp_loss = facts.get("expected_loss", {})
@@ -4926,6 +5793,8 @@ def ask_copilot_llm(
     alerts: Optional[list] = None,
     tasks:  Optional[list] = None,
     companies: Optional[list] = None,
+    conversation_history: Optional[list] = None,
+    raw_question: Optional[str] = None,
 ) -> dict:
     """
     Entry point duy nhất cho /copilot/ask-v2.
@@ -4940,6 +5809,15 @@ def ask_copilot_llm(
       5. (optional) LLM backend        → explanation/analysis only
       6. Merge: engine items + LLM answer (or engine answer)
 
+    Args:
+        question:     The question sent to the LLM — may be history-enriched for
+                      true follow-up turns (carries prior context for LLM only).
+        raw_question: The original typed question, never enriched with history.
+                      Used exclusively for intent detection so that prior-turn
+                      keywords cannot contaminate rule-engine routing.
+                      Falls back to ``question`` when not provided (e.g. /ask-v2
+                      stateless endpoint where no history enrichment is applied).
+
     Returns:
         {intent, facts, answer, items, has_action, suggested_questions,
          source ("engine" | "engine+llm"), llm_used (bool)}
@@ -4951,7 +5829,16 @@ def ask_copilot_llm(
     q_lower = question.lower()
 
     # ── 1. Intent detection ──────────────────────────────────────────────────
-    intent = detect_intent(question)  # low_risk check is inside detect_intent now
+    # CRITICAL: always run on the raw (un-enriched) question so that history
+    # keywords from prior turns cannot contaminate the routing decision.
+    _intent_question = raw_question if raw_question is not None else question
+    intent = detect_intent(_intent_question)
+    if raw_question is not None and raw_question != question:
+        print(
+            f"[TRACE_INTENT_DETECTION] used raw_question for routing "
+            f"raw_intent={intent} raw_q={raw_question[:80]!r}",
+            flush=True,
+        )
 
     logger.info(
         "[copilot] mode=%s role=%s companies=%d intent=%s question=%r",
@@ -4987,13 +5874,14 @@ def ask_copilot_llm(
 
     if not needs_llm:
         elapsed_ms = round((time.time() - t0) * 1000)
+        fallback_used = "no_collection_data" in det.get("source", "")
         logger.info(
             "[copilot] intent=%s selected_engine=%s llm_used=False total_duration_ms=%d",
             intent, det.get("source", "engine"), elapsed_ms,
         )
         print(
-            f"[copilot_done] intent={intent} engine={det.get('source')} "
-            f"llm_used=False duration_ms={elapsed_ms}",
+            f"[TRACE_COPILOT_ROUTE_RESTORED] intent={intent} fallback_used={fallback_used} "
+            f"engine={det.get('source')} duration_ms={elapsed_ms}",
             flush=True,
         )
         if not det.get("suggested_questions"):

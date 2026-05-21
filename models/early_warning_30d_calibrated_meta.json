@@ -1,0 +1,26 @@
+{
+  "model_class": "CalibratedClassifierCV",
+  "calibration_method": "temperature",
+  "features": [
+    "late_ratio_1m",
+    "late_ratio_3m",
+    "late_ratio_6m",
+    "late_ratio_12m",
+    "avg_delay_3m",
+    "avg_delay_6m",
+    "collection_ratio_3m",
+    "overdue_amt_3m",
+    "total_invoiced_3m",
+    "trend_late_1m_vs_3m",
+    "invoice_count",
+    "outstanding_to_sales_ratio",
+    "delay_acceleration",
+    "outstanding_growth_3m",
+    "collection_deterioration_score",
+    "payment_velocity"
+  ],
+  "is_well_calibrated": false,
+  "mean_calibration_error": 0.0676,
+  "brier_score": 0.2497,
+  "saved_at": "2026-05-21T18:02:36.708307"
+}

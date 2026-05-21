@@ -13,12 +13,22 @@ Output: gold_aging_features
 Schema:
 - customer_code, customer_name, customer_name_std, snapshot_date
 - aging_total_debt              (số dư nợ chính thức từ kế toán)
-- aging_days_since_last_payment (KH đã bao lâu chưa thanh toán)
-- aging_days_since_last_invoice (KH đã bao lâu không phát sinh hóa đơn)
+- aging_days_since_last_payment (KH đã bao lâu chưa thanh toán, tính từ reference_date)
+- aging_days_since_last_invoice (KH đã bao lâu không phát sinh hóa đơn, tính từ reference_date)
+- aging_days_invalid            (True nếu aging_days vượt quá dataset_range + 90)
 - aging_lifetime_payment_ratio  (tỷ lệ thu hồi cả kỳ = total_payment / total_sales)
 - aging_debt_to_revenue_ratio   (debt / monthly_avg_revenue, ~ số tháng nợ)
-- aging_risk_score              (0-1, weighted combine)
+- aging_risk_score              (0-1, weighted combine — xem công thức bên dưới)
 - aging_risk_band               (LOW / MEDIUM / HIGH)
+
+FORMULA v2 (không để debt lớn = rủi ro cao tự động):
+  40% payment_recency    — bao lâu chưa trả, chuẩn hóa 90 ngày
+  30% unpaid_ratio       — (1 - lifetime_payment_ratio)
+  20% payment_frequency  — (1 - payment_count/active_months), KH không trả đều = rủi ro
+  10% debt_depth         — debt_to_revenue / 3 tháng (ít trọng số hơn v1)
+
+reference_date = max(snapshot_date từ cong_no, max payment_date, max sale_date)
+                KHÔNG dùng today() để tránh thổi phồng overdue_days.
 """
 import argparse
 import os
@@ -71,9 +81,6 @@ def main():
     out_path = os.path.join(out_dir, "part-00000.snappy.parquet")
     success_flag = os.path.join(out_dir, "_SUCCESS")
 
-    # Snapshot date: ngày chạy script — dùng để tính days_since_last_payment/invoice
-    snapshot_date = pd.Timestamp.today().normalize()
-
     if company_id:
         print(f"[gold_aging_features] company_id={company_id}")
     else:
@@ -82,7 +89,6 @@ def main():
     print(f"[gold_aging_features] thu_tien={thu_tien_path}")
     print(f"[gold_aging_features] ban_hang={ban_hang_path}")
     print(f"[gold_aging_features] out     ={out_dir}")
-    print(f"[gold_aging_features] snapshot={snapshot_date.date()}")
 
     for path, label, prereq in [
         (cong_no_path,  "bronze_cong_no",  "bronze_cong_no.py"),
@@ -113,9 +119,47 @@ def main():
     print(f"    thu_tien:                 {len(thu_tien)} rows")
     print(f"    ban_hang:                 {len(ban_hang)} rows")
 
-    # ===== 2) Tính features từ thu_tien =====
-    print("\n[2] Computing payment features...")
+    # ===== 2) Xác định reference_date từ dữ liệu =====
+    # QUAN TRỌNG: Dùng max date của dataset, KHÔNG dùng today().
+    # Dùng today() làm reference_date sẽ thổi phồng overdue_days cho KH cũ,
+    # khiến mọi KH không thanh toán gần đây bị gán risk = 100/100.
     thu_tien["payment_date"] = pd.to_datetime(thu_tien["payment_date"])
+    ban_hang["sale_date"] = pd.to_datetime(ban_hang["sale_date"])
+
+    max_payment_date = thu_tien["payment_date"].max()
+    max_sale_date    = ban_hang["sale_date"].max()
+
+    # snapshot_date trong cong_no = ngày chốt số liệu kế toán, đây là mốc tốt nhất
+    cong_no_dates = pd.to_datetime(cong_no["snapshot_date"], errors="coerce").dropna()
+    max_cong_no_date = cong_no_dates.max() if len(cong_no_dates) > 0 else pd.NaT
+
+    candidates = [d for d in [max_payment_date, max_sale_date, max_cong_no_date] if pd.notna(d)]
+    if not candidates:
+        # Fallback cuối cùng nếu không có date nào hợp lệ
+        reference_date = pd.Timestamp.today().normalize()
+        print(f"[WARN] Không tìm được date từ dataset — dùng today={reference_date.date()} làm fallback")
+    else:
+        reference_date = max(candidates)
+        if hasattr(reference_date, "normalize"):
+            reference_date = reference_date.normalize()
+        else:
+            reference_date = pd.Timestamp(reference_date).normalize()
+
+    print(f"[gold_aging_features] reference_date = {reference_date.date()} (từ dataset max, không phải today)")
+
+    # Dataset range để sanity-check
+    min_sale_date  = ban_hang["sale_date"].min()
+    earliest_date  = pd.Timestamp(min_sale_date).normalize() if pd.notna(min_sale_date) else reference_date
+    dataset_range_days = int((reference_date - earliest_date).days)
+    max_valid_aging_days = dataset_range_days + 90
+
+    print(f"[gold_aging_features] dataset_range = {dataset_range_days} ngày "
+          f"({earliest_date.date()} → {reference_date.date()})")
+    print(f"[gold_aging_features] max_valid_aging_days = {max_valid_aging_days} "
+          f"(dataset_range + 90)")
+
+    # ===== 3) Tính features từ thu_tien =====
+    print("\n[2] Computing payment features...")
 
     payment_agg = thu_tien.groupby("customer_name_std").agg(
         last_payment_date=("payment_date", "max"),
@@ -123,14 +167,13 @@ def main():
         payment_count=("payment_amount", "count"),
     ).reset_index()
 
-    # Days since last payment
+    # Dùng reference_date (dataset max), KHÔNG dùng today()
     payment_agg["aging_days_since_last_payment"] = (
-        snapshot_date - payment_agg["last_payment_date"]
-    ).dt.days
+        reference_date - payment_agg["last_payment_date"]
+    ).dt.days.clip(lower=0)  # âm = payment_date > reference_date (lỗi data) → set 0
 
-    # ===== 3) Tính features từ ban_hang =====
+    # ===== 4) Tính features từ ban_hang =====
     print("[3] Computing sales features...")
-    ban_hang["sale_date"] = pd.to_datetime(ban_hang["sale_date"])
 
     sales_agg = ban_hang.groupby("customer_name_std").agg(
         last_invoice_date=("sale_date", "max"),
@@ -141,15 +184,15 @@ def main():
     ).reset_index()
 
     sales_agg["aging_days_since_last_invoice"] = (
-        snapshot_date - sales_agg["last_invoice_date"]
-    ).dt.days
+        reference_date - sales_agg["last_invoice_date"]
+    ).dt.days.clip(lower=0)
 
-    # Doanh thu trung bình tháng (chỉ tính những tháng có hoạt động)
+    # Doanh thu trung bình tháng
     sales_agg["monthly_avg_revenue"] = (
         sales_agg["total_sales"] / sales_agg["active_months"].clip(lower=1)
     )
 
-    # ===== 4) Join 3 bảng =====
+    # ===== 5) Join 3 bảng =====
     print("[4] Joining tables...")
     df = cong_no[[
         "customer_code", "customer_name", "customer_name_std",
@@ -159,9 +202,8 @@ def main():
     df = df.merge(payment_agg, on="customer_name_std", how="left")
     df = df.merge(sales_agg, on="customer_name_std", how="left")
 
-    # ===== 5) Fill NA cho KH không có lịch sử thanh toán/bán hàng =====
-    # KH có nợ nhưng không có payment → set days_since = giá trị lớn (rủi ro cao)
-    BIG_DAYS = 9999
+    # ===== 6) Fill NA cho KH không có lịch sử =====
+    BIG_DAYS = 9999  # sentinel: chưa có lịch sử → không biết = trung lập khi tính score
     df["aging_days_since_last_payment"] = df["aging_days_since_last_payment"].fillna(BIG_DAYS).astype(int)
     df["aging_days_since_last_invoice"] = df["aging_days_since_last_invoice"].fillna(BIG_DAYS).astype(int)
     df["total_payment"] = df["total_payment"].fillna(0.0)
@@ -171,8 +213,27 @@ def main():
     df["active_months"] = df["active_months"].fillna(0).astype(int)
     df["monthly_avg_revenue"] = df["monthly_avg_revenue"].fillna(0.0)
 
-    # ===== 6) Composite features =====
-    print("[5] Computing composite features...")
+    # ===== 7) Sanity cap: invalid aging_days =====
+    # Nếu aging_days > dataset_range + 90 (và không phải BIG_DAYS sentinel),
+    # thì khả năng cao là lỗi dữ liệu (timestamp bị tính sai đơn vị, v.v.)
+    invalid_mask = (
+        (df["aging_days_since_last_payment"] > max_valid_aging_days) &
+        (df["aging_days_since_last_payment"] != BIG_DAYS)
+    )
+    df["aging_days_invalid"] = invalid_mask
+
+    if invalid_mask.any():
+        print(f"\n[WARN] {invalid_mask.sum()} KH có aging_days_since_last_payment "
+              f"vượt quá dataset_range + 90 = {max_valid_aging_days} ngày:")
+        invalid_rows = df.loc[invalid_mask, [
+            "customer_name", "aging_days_since_last_payment", "aging_total_debt"
+        ]]
+        print(invalid_rows.to_string(index=False))
+        # Đánh dấu invalid và loại khỏi scoring bằng cách set = BIG_DAYS (trung lập)
+        df.loc[invalid_mask, "aging_days_since_last_payment"] = BIG_DAYS
+
+    # ===== 8) Composite features =====
+    print("\n[5] Computing composite features...")
 
     # Lifetime payment ratio = total_payment / total_sales (cap [0, 1.5])
     df["aging_lifetime_payment_ratio"] = np.where(
@@ -182,66 +243,77 @@ def main():
     )
 
     # Debt to revenue ratio = nợ tương đương bao nhiêu tháng doanh thu
-    # Fallback 0.0 khi không có dữ liệu bán hàng — sig_dtr sẽ dùng debt_rank thay thế.
     df["aging_debt_to_revenue_ratio"] = np.where(
         df["monthly_avg_revenue"] > 0,
         (df["aging_total_debt"] / df["monthly_avg_revenue"]).clip(0, 36),
         0.0,
     )
 
-    # ===== 7) Aging risk score (0-1) =====
-    # Công thức weighted: 4 tín hiệu rủi ro
-    # - days_since_last_payment (thời gian trễ hạn): 35%
-    # - debt_to_revenue (mức độ tập trung nợ):       30%
-    # - lifetime_payment_ratio nghịch (tỷ lệ thu):  20%
-    # - days_since_last_invoice (KH không hoạt động):15%
+    # ===== 9) Aging risk score (v2) =====
     #
-    # Khi không có dữ liệu join (BIG_DAYS / no sales), dùng giá trị trung lập (0.5)
-    # thay vì giá trị cực đại — "không biết" ≠ "chắc chắn xấu".
-    # Tín hiệu phân biệt duy nhất còn lại: hạng nợ tương đối trong portfolio.
+    # CÔNG THỨC v2 — không để nợ lớn = rủi ro cao tự động:
+    #
+    # 40% payment_recency    — bao lâu chưa trả, chuẩn hóa ở 90 ngày (không 180)
+    #                          Khách không trả 3 tháng = rủi ro cao
+    # 30% unpaid_ratio       — (1 - lifetime_payment_ratio): tỷ lệ chưa thu hồi
+    #                          Khách trả gần đủ hóa đơn → thấp rủi ro
+    # 20% payment_frequency  — (1 - payment_count/active_months): tần suất thanh toán
+    #                          Trả đều mỗi tháng → 0 rủi ro | Không bao giờ trả → 1
+    # 10% debt_depth         — debt_to_revenue / 3 tháng (giảm từ 30% → 10%)
+    #                          Nợ lớn chỉ đóng góp nhỏ, không phải yếu tố chính
+    #
+    # Khi không có dữ liệu join → 0.5 (trung lập, không giả định cực xấu hay cực tốt)
 
     has_payment = df["aging_days_since_last_payment"] < BIG_DAYS
-    has_invoice  = df["aging_days_since_last_invoice"] < BIG_DAYS
     has_sales    = df["monthly_avg_revenue"] > 0
+    has_activity = df["active_months"] > 0
 
-    # 1) days_since_last_payment: 0 ngày → 0, 180 ngày → 1.  Neutral=0.5 khi không có dữ liệu.
-    sig_dslp = np.where(
+    # 1) Payment recency: 0 ngày → 0, 90 ngày → 1 (ngưỡng 90 ngày = nghiêm trọng)
+    sig_recency = np.where(
         has_payment,
-        (df["aging_days_since_last_payment"] / 180).clip(0, 1),
+        (df["aging_days_since_last_payment"] / 90.0).clip(0, 1),
+        0.5,  # không biết → trung lập
+    )
+
+    # 2) Unpaid ratio: tỷ lệ chưa thu hồi trong toàn bộ lịch sử
+    #    lifetime_payment_ratio = 1 → trả hết → sig_unpaid = 0 (tốt)
+    #    lifetime_payment_ratio = 0 → chưa trả gì → sig_unpaid = 1 (xấu)
+    sig_unpaid = np.where(
+        has_sales,
+        (1.0 - df["aging_lifetime_payment_ratio"].clip(0, 1)).clip(0, 1),
         0.5,
     )
 
-    # 2) debt_to_revenue_ratio khi có dữ liệu sales.
-    #    Khi không có: dùng hạng nợ trong portfolio (0=nhỏ nhất, 1=lớn nhất).
+    # 3) Payment frequency: trả bao lâu một lần trong các tháng có hoạt động
+    #    payment_freq = payment_count / active_months (≥1 = tốt, 0 = chưa bao giờ trả)
+    payment_freq = np.where(
+        has_activity,
+        (df["payment_count"] / df["active_months"].clip(lower=1)).clip(0, 1),
+        0.0,
+    )
+    sig_frequency = np.where(
+        has_activity,
+        1.0 - payment_freq,  # 0 = trả đều mỗi tháng, 1 = không bao giờ trả
+        0.5,
+    )
+
+    # 4) Debt depth: nợ tương đương bao nhiêu tháng, chuẩn hóa ở 3 tháng
+    #    (giảm ngưỡng từ 6 → 3 tháng và trọng số từ 30% → 10%)
     debt_rank = df["aging_total_debt"].rank(pct=True).where(df["aging_total_debt"] > 0, 0.0)
-    sig_dtr = np.where(
+    sig_debt = np.where(
         has_sales,
-        (df["aging_debt_to_revenue_ratio"] / 6).clip(0, 1),
-        debt_rank,
-    )
-
-    # 3) lifetime_payment_ratio: 1 → 0 (tốt), 0 → 1 (rủi ro).  Neutral=0.5 khi không có.
-    sig_lpr = np.where(
-        has_sales,
-        (1 - df["aging_lifetime_payment_ratio"].clip(0, 1)).clip(0, 1),
-        0.5,
-    )
-
-    # 4) days_since_last_invoice: 0 → 0, 180 ngày → 1.  Neutral=0.5 khi không có.
-    sig_dsli = np.where(
-        has_invoice,
-        (df["aging_days_since_last_invoice"] / 180).clip(0, 1),
-        0.5,
+        (df["aging_debt_to_revenue_ratio"] / 3.0).clip(0, 1),
+        debt_rank * 0.5,  # không có sales → dùng hạng nợ nhưng giảm một nửa
     )
 
     df["aging_risk_score"] = (
-        0.35 * sig_dslp +
-        0.30 * sig_dtr +
-        0.20 * sig_lpr +
-        0.15 * sig_dsli
+        0.40 * sig_recency +
+        0.30 * sig_unpaid +
+        0.20 * sig_frequency +
+        0.10 * sig_debt
     ).clip(0, 1).round(4)
 
-    # KH có total_debt = 0 → risk = 0 (không nợ thì không rủi ro)
+    # KH không nợ → không rủi ro
     df.loc[df["aging_total_debt"] == 0, "aging_risk_score"] = 0.0
 
     # Risk band
@@ -251,34 +323,37 @@ def main():
         labels=["LOW", "MEDIUM", "HIGH"]
     ).astype(str)
 
-    # ===== 8) Sắp xếp output =====
+    # ===== 10) Sắp xếp output =====
     df = df[[
         "customer_code", "customer_name", "customer_name_std", "snapshot_date",
         "aging_total_debt",
         "aging_days_since_last_payment",
         "aging_days_since_last_invoice",
+        "aging_days_invalid",
         "aging_lifetime_payment_ratio",
         "aging_debt_to_revenue_ratio",
         "aging_risk_score",
         "aging_risk_band",
-        # Supporting columns (có thể hữu ích cho dashboard):
+        # Supporting columns:
         "total_sales", "total_payment", "payment_count", "sales_count",
         "active_months", "monthly_avg_revenue",
         "last_payment_date", "last_invoice_date",
     ]].sort_values("aging_risk_score", ascending=False).reset_index(drop=True)
 
-    # ===== 9) Save =====
+    # ===== 11) Save =====
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     df.to_parquet(out_path, engine="pyarrow", compression="snappy", index=False)
     open(success_flag, "w").close()
 
-    # ===== 10) Báo cáo =====
+    # ===== 12) Báo cáo =====
     print()
     print("=" * 60)
     print(f"[OK] Saved to {out_dir}")
     print(f"[OK] Total rows: {len(df)}")
+    print(f"[OK] reference_date used: {reference_date.date()}")
+
     print()
     print("PHÂN BỐ RISK BAND")
     print("-" * 60)
@@ -301,6 +376,25 @@ def main():
         "aging_debt_to_revenue_ratio", "aging_risk_score", "aging_risk_band"
     ]]
     print(top10.to_string(index=False))
+
+    print()
+    print("DEBUG — MẪU 20 KH (tên, due_date proxy, reference_date, overdue_days, unpaid, score)")
+    print("-" * 60)
+    debug_cols = {
+        "customer_name": "Tên KH",
+        "last_payment_date": "last_payment_date",
+        "aging_days_since_last_payment": "overdue_days",
+        "aging_total_debt": "unpaid_amount",
+        "aging_risk_score": "risk_score",
+    }
+    debug_df = df.head(20)[list(debug_cols.keys())].rename(columns=debug_cols).copy()
+    debug_df.insert(2, "reference_date", str(reference_date.date()))
+    print(debug_df.to_string(index=False))
+
+    if invalid_mask.any():
+        print()
+        print(f"[WARN] {invalid_mask.sum()} KH bị đánh dấu aging_days_invalid=True "
+              f"và loại khỏi risk scoring (aging_days_since_last_payment đặt về {BIG_DAYS})")
 
 
 if __name__ == "__main__":

@@ -86,7 +86,8 @@ export default function TopRiskTableCard({ limit = 5 }: Props) {
             <tbody className="divide-y divide-gray-50">
               {customers.map((c) => {
                 const grp = riskGroupFromScore(c.risk_score)
-                const ratio = c.total_debt > 0 ? (c.overdue_debt / c.total_debt) * 100 : 0
+                const hasWarning = !!c.data_quality_warning
+                const ratio = (!hasWarning && c.total_debt > 0) ? (c.overdue_debt / c.total_debt) * 100 : 0
                 const positiveIsGood = c.risk_score < 70
 
                 return (
@@ -106,13 +107,15 @@ export default function TopRiskTableCard({ limit = 5 }: Props) {
                       </span>
                     </td>
                     <td className="py-2.5 px-2 text-right font-semibold tabular-nums text-gray-900 whitespace-nowrap">
-                      {fmtTy(c.total_debt)}
+                      {hasWarning
+                        ? <span className="text-[10px] font-semibold text-amber-600">Cần kiểm tra</span>
+                        : fmtTy(c.total_debt)}
                     </td>
                     <td className="py-2.5 px-2 text-right font-medium tabular-nums text-rose-700 whitespace-nowrap">
-                      {fmtTy(c.overdue_debt)}
+                      {hasWarning ? "—" : fmtTy(c.overdue_debt)}
                     </td>
                     <td className="py-2.5 px-2 text-right tabular-nums text-gray-700">
-                      {ratio.toFixed(1)}%
+                      {hasWarning ? "—" : (ratio >= 100 ? "—" : `${ratio.toFixed(1)}%`)}
                     </td>
                     <td className="py-2.5 px-2">
                       <div className="flex justify-center">

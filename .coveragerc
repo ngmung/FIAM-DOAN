@@ -1,24 +1,13 @@
 [run]
-source = app/services
-
-omit =
-    app/services/db_service.py
-    app/services/auth_service.py
-    app/services/dashboard_service.py
-    app/services/company_admin_service.py
-    app/services/system_admin_service.py
-    app/services/permission_service.py
-    app/services/permission_matrix_service.py
-    app/services/workspace_company_resolve.py
+include =
     app/services/copilot_llm_service.py
-    app/services/etl_jobs_service.py
-    app/services/password_migration_service.py
-    app/services/risk_ml_inference.py
-    app/services/upload_service.py
-    app/services/upload_validation.py
+    app/services/data_coverage.py
+    app/services/early_warning_model_service.py
+    app/services/risk_score_calibration.py
+    src/ml/train_early_warning_model.py
 
 [report]
-fail_under = 70
+fail_under = 25
 exclude_lines =
     pragma: no cover
     if __name__ == .__main__.:

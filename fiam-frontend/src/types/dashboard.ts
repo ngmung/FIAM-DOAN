@@ -33,13 +33,50 @@ export type DebtTrendPoint = {
 }
 
 // ═══════════ Top Risk ═══════════
+
+/**
+ * Overdue status from the backend metric contract.
+ *   known_zero — confirmed no overdue (aging days = 0)
+ *   estimated  — aging days > 0; overdue_debt is a conservative estimate (= outstanding)
+ *   unknown    — no due-date data available; show UNKNOWN_OVERDUE_DISPLAY placeholder
+ */
+export type OverdueStatus = "known_zero" | "estimated" | "unknown"
+
+/** Data quality gate returned by the backend scope-validator. */
+export type DataQualityStatus = "valid" | "warning" | "invalid"
+
 export type TopRiskCustomer = {
   rank: number
   customer_id: string
   name: string
   total_debt: number
-  overdue_debt: number
+  /**
+   * Overdue amount.
+   *   null   = due-date data unavailable → show "Chưa đủ dữ liệu kỳ hạn thanh toán"
+   *   0      = no confirmed overdue
+   *   number = conservative estimate (when overdue_status = "estimated")
+   *
+   * NEVER assume overdue_debt === total_debt.
+   * NEVER display this value when data_quality_status === "invalid".
+   */
+  overdue_debt: number | null
+  /** Semantic status of the overdue_debt value. */
+  overdue_status?: OverdueStatus
   risk_score: number
+  /**
+   * "valid"   — all invariants hold, amounts are reliable
+   * "warning" — amounts are estimated (e.g. overdue derived from aging days)
+   * "invalid" — invariant violated; suppress all money amounts in the UI
+   */
+  data_quality_status?: DataQualityStatus
+  /**
+   * Set by the backend scope-validator when a customer-level metric fails
+   * an invariant (e.g. outstanding > portfolio total).  When present the UI
+   * must NOT display money amounts — show this string instead.
+   */
+  data_quality_warning?: string | null
+  /** Human-readable explanation when data_quality_status !== "valid". */
+  data_quality_message?: string | null
 }
 
 /** GET /dashboard/risk-customers — một dòng mart + enrichment v2 + trạng thái công nợ (task store) */
@@ -496,6 +533,17 @@ export type CashflowPoint = {
   lower_billion?: number
 }
 
+export type ForecastBasisDetails = {
+  data_range?: string
+  n_months?: number
+  rolling_n?: number
+  rolling_avg_billion?: number
+  method?: string
+  confidence_rationale?: string
+  limitations?: string[]
+  col_used?: string
+}
+
 export type CashflowForecastData = {
   total_billion: number
   confidence: number // 60-95
@@ -504,6 +552,7 @@ export type CashflowForecastData = {
   baseline_monthly_billion?: number
   baseline_daily_billion?: number
   message: string
+  basis_details?: ForecastBasisDetails
 }
 
 // ═══════════ Revenue Forecast ═══════════
@@ -521,6 +570,118 @@ export type RevenueForecastData = CashflowForecastData & {
   can_compare?: boolean
 }
 
+// ═══════════ Collection Recommendation Engine ═══════════
+
+/**
+ * Priority level from the collection recommendation engine.
+ *   LOW       → "Theo dõi"
+ *   MEDIUM    → "Cần follow-up"
+ *   HIGH      → "Cần xử lý"
+ *   VERY_HIGH → "Escalate khẩn cấp"
+ */
+export type CollectionPriorityLevel = "LOW" | "MEDIUM" | "HIGH" | "VERY_HIGH"
+
+export type CollectionRecommendation = {
+  priority_level: CollectionPriorityLevel
+  urgency: string
+  recommended_actions: string[]
+  escalation_needed: boolean
+  freeze_credit_recommended: boolean
+  followup_window_hours: number
+  rationale: string
+  /** Present when returned from /collection-recommendation endpoint */
+  customer_id?: string
+  customer_name?: string
+  display_score?: number
+  overdue_days?: number
+}
+
+export function collectionPriorityBadge(level: CollectionPriorityLevel): {
+  label: string
+  cls: string
+} {
+  switch (level) {
+    case "VERY_HIGH": return { label: "Escalate khẩn cấp", cls: "bg-red-100 text-red-800 border-red-200" }
+    case "HIGH":      return { label: "Cần xử lý",         cls: "bg-orange-100 text-orange-800 border-orange-200" }
+    case "MEDIUM":    return { label: "Cần follow-up",     cls: "bg-amber-100 text-amber-800 border-amber-200" }
+    default:          return { label: "Theo dõi",           cls: "bg-sky-100 text-sky-800 border-sky-200" }
+  }
+}
+
+// ═══════════ Early Warning Explainability (GET /dashboard/early-warning/explain) ═══════════
+
+export type EarlyWarningFactor = {
+  /** Raw internal feature name — never display this in the UI */
+  feature: string
+  /** Short Vietnamese business label */
+  label_vi: string
+  /** Whether this factor increases or decreases overdue risk */
+  impact_direction: "increase" | "decrease"
+  /** Raw SHAP value (or importance×value proxy when SHAP unavailable) */
+  impact_value: number
+  /** Percentage of total absolute impact this factor contributes */
+  contribution_pct: number
+  /** One-sentence Vietnamese explanation of the feature */
+  explanation: string
+}
+
+export type EarlyWarningExplainResponse = {
+  customer_id: string
+  customer_name: string
+  /** Raw model probability 0–100. Do NOT display directly as "xác suất". Use display_score_100. */
+  probability_30d: number
+  /**
+   * Calibrated display score 0–100.
+   * 100 only when confirmed overdue ≥ 90 days + material amount.
+   * When absent (legacy backend), fall back to min(probability_30d, 89).
+   */
+  display_score_100?: number
+  /** Vietnamese label for the display band ("Rất cao" / "Cao" / "Trung bình" / "Thấp") */
+  display_label_vi?: string
+  /** One-sentence explanation of why the score was capped or boosted */
+  score_explanation?: string
+  /** True = extreme overdue case (≥90 days + material amount) */
+  is_extreme_case?: boolean
+  warning_band: "high" | "medium" | "low"
+  warning_band_vn: string
+  is_calibrated: boolean
+  /**
+   * "Xác suất phát sinh quá hạn" when is_calibrated=true
+   * "Mức cảnh báo nội bộ"        when is_calibrated=false
+   */
+  probability_label: string
+  top_contributing_factors: EarlyWarningFactor[]
+  recommended_actions: string[]
+  /** Structured collection recommendation from the shared engine */
+  collection_recommendation?: CollectionRecommendation | null
+  shap_available: boolean
+  /** Non-null when SHAP unavailable — show as disclaimer */
+  fallback_note: string | null
+  source: "ml_model"
+}
+
+// ═══════════ AI Copilot Conversations (multi-turn memory) ═══════════
+
+export type ConversationSummary = {
+  id: number
+  title: string
+  message_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type ConversationMessage = {
+  id: number
+  conversation_id: number
+  role: "user" | "assistant" | "system"
+  content: string
+  intent?: string | null
+  /** Reconstructed response payload (items, suggested_questions, etc.) */
+  entities_json?: Record<string, unknown> | null
+  facts_json?: Record<string, unknown> | null
+  created_at: string
+}
+
 // ═══════════ AI Copilot (POST /dashboard/copilot/ask) ═══════════
 export type CopilotItem = {
   label: string
@@ -536,6 +697,24 @@ export type CopilotIntent =
   | "general"
   | "low_risk"
   | "expected_loss"
+  | "workflow_help"
+
+/** A navigation action button inside a WorkflowHelpCard. */
+export type WorkflowAction = {
+  label: string
+  /** React-Router route, e.g. "/dashboard/risk-customers" */
+  route: string
+}
+
+/** Structured payload when intent === "workflow_help". */
+export type WorkflowHelpPayload = {
+  type: "workflow_help"
+  title: string
+  description: string
+  steps: string[]
+  actions: WorkflowAction[]
+  related_questions: string[]
+}
 
 export type CopilotResponse = {
   answer: string
@@ -552,6 +731,13 @@ export type CopilotResponse = {
   facts?: Record<string, unknown>
   /** True when LLM was invoked for explanation; false when engine-only */
   llm_used?: boolean
+  // ── workflow_help fields (present when intent === "workflow_help") ──────────
+  type?: string
+  title?: string
+  description?: string
+  steps?: string[]
+  actions?: WorkflowAction[]
+  related_questions?: string[]
 }
 
 // ═══════════ Lịch nhắc việc (GET /dashboard/reminder-calendar) ═══════════

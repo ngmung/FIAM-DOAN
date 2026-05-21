@@ -107,7 +107,7 @@ def generate_invoices(customers: pd.DataFrame) -> pd.DataFrame:
                     "payment_status":  status,
                     "paid_amount":     paid_amt,
                     "paid_date":       paid_date,
-                    "overdue_days":    delay,
+                    "overdue_days":    max(0, delay),  # days past due; early payments = 0 not negative
                     "invoice_type":    np.random.choice(
                         ["dich vu", "san pham", "tu van"],
                         p=[0.5, 0.3, 0.2]

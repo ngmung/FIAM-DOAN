@@ -12,11 +12,38 @@ import traceback
 import json
 from pathlib import Path
 
-from services.etl_jobs_service import (
-    find_active_job_by_key as _find_active_job_by_key,
-    load_jobs as _load_jobs,
-    upsert_job as _upsert_job,
-)
+def _jobs_file() -> Path:
+    return Path(os.getenv("ETL_JOBS_FILE", "data/etl_jobs.json"))
+
+
+def _upsert_job(job: dict) -> None:
+    jf = _jobs_file()
+    jf.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        jobs = json.loads(jf.read_text(encoding="utf-8")) if jf.exists() else []
+    except Exception:
+        jobs = []
+    jobs = [j for j in jobs if j.get("job_id") != job.get("job_id")]
+    jobs.append(job)
+    jf.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+
+
+def _load_jobs(company_id=None) -> list:
+    jf = _jobs_file()
+    try:
+        jobs = json.loads(jf.read_text(encoding="utf-8")) if jf.exists() else []
+    except Exception:
+        jobs = []
+    if company_id:
+        jobs = [j for j in jobs if j.get("company_id") == company_id]
+    return jobs
+
+
+def _find_active_job_by_key(idempotency_key: str) -> dict | None:
+    for job in reversed(_load_jobs()):
+        if job.get("idempotency_key") == idempotency_key and job.get("status") in ("queued", "running"):
+            return job
+    return None
 
 import pandas as pd
 from flask import Blueprint, jsonify, request

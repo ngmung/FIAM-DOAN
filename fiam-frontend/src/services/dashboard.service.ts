@@ -35,6 +35,9 @@ import type {
   SHAPGlobalBar,
   SHAPBeeswarmPoint,
   SHAPDependencePoint,
+  EarlyWarningExplainResponse,
+  ConversationSummary,
+  ConversationMessage,
 } from "@/types/dashboard"
 
 /** Bắt ok=false hoặc thiếu data — tránh React Query coi là success với kpi = undefined. */
@@ -66,7 +69,7 @@ function normalizeCopilotResponse(payload: Record<string, unknown>): CopilotResp
   const suggested_questions: string[] = Array.isArray(payload.suggested_questions)
     ? (payload.suggested_questions as string[])
     : []
-  return {
+  const normalized: CopilotResponse = {
     answer,
     items,
     has_action:          Boolean(payload.has_action),
@@ -78,6 +81,15 @@ function normalizeCopilotResponse(payload: Record<string, unknown>): CopilotResp
                            : undefined,
     llm_used:            payload.llm_used != null ? Boolean(payload.llm_used) : undefined,
   }
+  // Preserve workflow_help fields so WorkflowHelpCard renders correctly
+  if (payload.type != null)             normalized.type             = String(payload.type)
+  if (payload.title != null)            normalized.title            = String(payload.title)
+  if (payload.description != null)      normalized.description      = String(payload.description)
+  if (Array.isArray(payload.steps))     normalized.steps            = payload.steps as string[]
+  if (Array.isArray(payload.actions))   normalized.actions          = payload.actions as import("../types/dashboard").WorkflowAction[]
+  if (Array.isArray(payload.related_questions)) normalized.related_questions = payload.related_questions as string[]
+  console.log("[TRACE_WORKFLOW_HELP_RENDER] type=", normalized.type, "title=", normalized.title)
+  return normalized
 }
 
 export const dashboardService = {
@@ -440,5 +452,74 @@ export const dashboardService = {
       "/dashboard/notifications"
     )
     return unwrapApi(data, "notifications")
+  },
+
+  async getEarlyWarningExplain(
+    customerId: string,
+    nTop: number = 5,
+  ): Promise<EarlyWarningExplainResponse> {
+    const { data } = await apiClient.get<ApiResponse<EarlyWarningExplainResponse>>(
+      "/dashboard/early-warning/explain",
+      { params: { customer_id: customerId.trim(), n_top: nTop } },
+    )
+    return unwrapApi(data, "early-warning-explain")
+  },
+
+  // ── Conversation Memory ──────────────────────────────────────────────────
+
+  async createConversation(title?: string): Promise<ConversationSummary> {
+    const { data } = await apiClient.post<ApiResponse<ConversationSummary>>(
+      "/dashboard/copilot/conversations",
+      { title: title ?? "Cuộc hội thoại mới" },
+    )
+    return unwrapApi(data, "create-conversation")
+  },
+
+  async listConversations(): Promise<ConversationSummary[]> {
+    const { data } = await apiClient.get<ApiResponse<ConversationSummary[]>>(
+      "/dashboard/copilot/conversations",
+    )
+    return unwrapApi(data, "list-conversations")
+  },
+
+  async getConversationMessages(conversationId: number): Promise<ConversationMessage[]> {
+    const { data } = await apiClient.get<ApiResponse<ConversationMessage[]>>(
+      `/dashboard/copilot/conversations/${conversationId}/messages`,
+    )
+    return unwrapApi(data, "get-conv-messages")
+  },
+
+  async sendConversationMessage(
+    conversationId: number,
+    question: string,
+    context?: {
+      dashboardYear?: number
+      role?: "admin" | "accountant"
+      companyIds?: string[]
+    },
+  ): Promise<CopilotResponse & { conversation_id?: number; conversation_title?: string }> {
+    const { data } = await apiClient.post<ApiResponse<CopilotResponse & { conversation_id?: number; conversation_title?: string }>>(
+      `/dashboard/copilot/conversations/${conversationId}/message`,
+      {
+        question,
+        dashboard_year: context?.dashboardYear,
+        role: context?.role,
+        company_ids: context?.companyIds,
+      },
+      { timeout: 90_000 },
+    )
+    const raw = unwrapApi(data, "send-conv-message")
+    return { ...normalizeCopilotResponse(raw as unknown as Record<string, unknown>), conversation_id: raw.conversation_id, conversation_title: raw.conversation_title }
+  },
+
+  async deleteConversation(conversationId: number): Promise<void> {
+    await apiClient.delete(`/dashboard/copilot/conversations/${conversationId}`)
+  },
+
+  async renameConversation(conversationId: number, title: string): Promise<void> {
+    await apiClient.patch(
+      `/dashboard/copilot/conversations/${conversationId}/title`,
+      { title },
+    )
   },
 }

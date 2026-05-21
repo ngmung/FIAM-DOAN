@@ -1,0 +1,66 @@
+{
+  "model_class": "XGBClassifier (calibrated)",
+  "target": "target_30d_overdue",
+  "target_definition": "next_month_late_ratio > 0.3",
+  "features": [
+    "late_ratio_1m",
+    "late_ratio_3m",
+    "late_ratio_6m",
+    "late_ratio_12m",
+    "avg_delay_3m",
+    "avg_delay_6m",
+    "collection_ratio_3m",
+    "overdue_amt_3m",
+    "total_invoiced_3m",
+    "trend_late_1m_vs_3m",
+    "invoice_count",
+    "outstanding_to_sales_ratio",
+    "delay_acceleration",
+    "outstanding_growth_3m",
+    "collection_deterioration_score",
+    "payment_velocity"
+  ],
+  "feature_count": 16,
+  "late_threshold": 0.3,
+  "train_period": "2022-03 → 2023-12",
+  "val_period": "2024-01 → 2024-05",
+  "test_period": "2024-06 → 2024-10",
+  "train_rows": 11000,
+  "test_rows": 2500,
+  "train_metrics": {
+    "roc_auc": 0.9998,
+    "pr_auc": 0.9972,
+    "f1": 0.8649,
+    "precision_top20": 0.3464,
+    "recall_top20": 1.0
+  },
+  "val_metrics": {
+    "roc_auc": 0.9876,
+    "pr_auc": 0.729,
+    "f1": 0.8614,
+    "precision_top20": 0.348,
+    "recall_top20": 1.0
+  },
+  "test_metrics": {
+    "roc_auc": 0.9896,
+    "pr_auc": 0.7907,
+    "f1": 0.85,
+    "precision_top20": 0.342,
+    "recall_top20": 1.0
+  },
+  "warning_bands": {
+    "high": {
+      "min": 80,
+      "max": 100
+    },
+    "medium": {
+      "min": 50,
+      "max": 79
+    },
+    "low": {
+      "min": 0,
+      "max": 49
+    }
+  },
+  "inference_feature_map": "see app/services/early_warning_model_service.py"
+}

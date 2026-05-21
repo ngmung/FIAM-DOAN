@@ -250,6 +250,17 @@ export function useRiskExplain(customerId?: string | null) {
   })
 }
 
+export function useEarlyWarningExplain(customerId?: string | null, nTop: number = 5) {
+  const { ready, sessionKey } = useDashboardSession()
+  const id = (customerId ?? "").trim()
+  return useQuery({
+    queryKey: ["dashboard", "early-warning-explain", sessionKey, id, nTop],
+    queryFn: () => dashboardService.getEarlyWarningExplain(id, nTop),
+    enabled: ready && id.length > 0,
+    ...dashboardQueryOptions,
+  })
+}
+
 export function useActivityTimeline(limit: number = 12) {
   const { ready, sessionKey } = useDashboardSession()
   return useQuery({

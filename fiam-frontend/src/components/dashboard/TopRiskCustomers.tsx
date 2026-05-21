@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { useTopRisk, useCreateCustomTask } from "@/hooks/useDashboard"
 import type { TopRiskCustomer } from "@/types/dashboard"
+import EarlyWarningExplainabilityCard from "@/components/dashboard/EarlyWarningExplainabilityCard"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -65,8 +66,9 @@ function RiskProfileModal({
   onAskCopilot: () => void
 }) {
   const risk = getRiskLevel(customer.risk_score)
-  const total = customer.total_debt
-  const overdue = customer.overdue_debt
+  const dataWarning = customer.data_quality_warning ?? null
+  const total = dataWarning ? 0 : customer.total_debt
+  const overdue = dataWarning ? 0 : (customer.overdue_debt ?? 0)
   const overdueShare = total > 0 ? (overdue / total) * 100 : 0
 
   useEffect(() => {
@@ -110,7 +112,13 @@ function RiskProfileModal({
               {customer.name}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Mã: {customer.customer_id} · Dư nợ: {fmtTy(total)} · Điểm rủi ro: {customer.risk_score}/100
+              Mã: {customer.customer_id}
+              {" · "}
+              {dataWarning
+                ? <span className="text-amber-600 font-semibold">Số liệu cần kiểm tra</span>
+                : <>Dư nợ: {fmtTy(total)}</>
+              }
+              {" · "}Rủi ro thu hồi: {customer.risk_score}/100
             </p>
           </div>
           <Button
@@ -125,10 +133,20 @@ function RiskProfileModal({
           </Button>
         </div>
 
+        {/* Data quality warning banner */}
+        {dataWarning && (
+          <div className="mx-5 mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+            <span className="text-amber-500 text-sm shrink-0">⚠</span>
+            <p className="text-[11px] text-amber-800 leading-relaxed">
+              <strong>Số liệu cần kiểm tra:</strong> Chưa xác minh được số liệu dư nợ khách hàng này. Vui lòng kiểm tra lại nguồn dữ liệu trước khi sử dụng.
+            </p>
+          </div>
+        )}
+
         {/* Risk score bar */}
         <div className="px-5 pt-4">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-medium text-gray-600">Điểm rủi ro</span>
+            <span className="text-xs font-medium text-gray-600">Rủi ro thu hồi hiện tại</span>
             <span className="text-sm font-bold text-gray-900">{customer.risk_score}/100</span>
           </div>
           <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
@@ -144,35 +162,21 @@ function RiskProfileModal({
               style={{ width: `${customer.risk_score}%` }}
             />
           </div>
-          {overdueShare > 0 && (
+          {overdueShare > 0 && overdueShare < 100 && (
             <p className="text-[11px] text-gray-500 mt-1.5">
-              Dư nợ quá hạn: {overdueShare.toFixed(1)}% tổng dư nợ
+              Dư nợ quá hạn: {overdueShare.toFixed(1)}% dư nợ khách hàng
             </p>
           )}
         </div>
 
         <div className="px-5 py-4 space-y-4 text-sm">
-          <section>
-            <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide mb-2">
-              Vì sao rủi ro cao?
-            </h4>
-            <ul className="space-y-1.5">
-              {overdueShare > 0 && (
-                <li className="flex gap-2 text-xs text-gray-700">
-                  <span className="text-rose-500 shrink-0">•</span>
-                  Dư nợ quá hạn chiếm {overdueShare.toFixed(1)}% tổng dư nợ — cần ưu tiên xử lý.
-                </li>
-              )}
-              <li className="flex gap-2 text-xs text-gray-700">
-                <span className="text-rose-500 shrink-0">•</span>
-                Điểm rủi ro {customer.risk_score}/100 — vượt ngưỡng cảnh báo cao.
-              </li>
-              <li className="flex gap-2 text-xs text-gray-700">
-                <span className="text-rose-500 shrink-0">•</span>
-                Tổng dư nợ: {fmtTy(total)} đang trong vùng giám sát.
-              </li>
-            </ul>
-          </section>
+          {/* SHAP explainability card — shown for high/medium risk */}
+          {customer.risk_score >= 35 && (
+            <EarlyWarningExplainabilityCard
+              customerId={customer.customer_id}
+              className="border-0 rounded-lg bg-gray-50/80 -mx-1"
+            />
+          )}
 
           <section>
             <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide mb-2">
@@ -266,7 +270,7 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
           <div>
             <h3 className="text-sm font-semibold text-gray-900">Khách hàng rủi ro cao nhất</h3>
             <p className="text-[11px] text-gray-400 mt-0.5">
-              {limit} khách hàng có AI Risk Score cao nhất
+              {limit} khách hàng có rủi ro thu hồi hiện tại cao nhất
             </p>
           </div>
           <Link
@@ -323,7 +327,7 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
               {
                 title: `Theo dõi rủi ro — ${c.name}`,
                 customer_name: c.name,
-                amount: fmtTy(c.overdue_debt),
+                amount: fmtTy(c.overdue_debt ?? 0),
                 priority: "Trung bình",
                 reason: `Theo dõi khách hàng ${c.customer_id} — Risk ${c.risk_score}.`,
                 icon: "file-text",
@@ -363,7 +367,7 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
               Khách hàng
             </span>
             <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 text-right">
-              Điểm rủi ro
+              Rủi ro thu hồi
             </span>
             <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 text-right">
               Dư nợ
@@ -422,10 +426,18 @@ export default function TopRiskCustomers({ limit = 10 }: Props) {
 
                   {/* Dư nợ */}
                   <div className="text-right">
-                    <p className="text-xs font-semibold text-gray-800 tabular-nums">
-                      {fmtTy(customer.total_debt)}
-                    </p>
-                    <p className="text-[10px] text-gray-400">dư nợ</p>
+                    {customer.data_quality_warning ? (
+                      <p className="text-[10px] font-semibold text-amber-600 whitespace-nowrap">
+                        Số liệu cần kiểm tra
+                      </p>
+                    ) : (
+                      <>
+                        <p className="text-xs font-semibold text-gray-800 tabular-nums">
+                          {fmtTy(customer.total_debt)}
+                        </p>
+                        <p className="text-[10px] text-gray-400">dư nợ</p>
+                      </>
+                    )}
                   </div>
 
                   {/* AI action label + actions */}

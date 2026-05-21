@@ -31,11 +31,17 @@ ROLE_ALLOWED_PAGES = {
 
     "Accountant": [
         "Tổng quan",
-        "Phân tích doanh thu",
-        "Rủi ro khách hàng",
         "Ưu tiên thu hồi",
         "AI Copilot",
         "Thông tin cá nhân",
+    ],
+
+    "Manager": [
+        "Tổng quan",
+        "Rủi ro khách hàng",
+        "Ưu tiên thu hồi",
+        "Giải thích SHAP",
+        "Phân tích doanh thu",
     ],
 }
 

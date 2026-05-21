@@ -2,6 +2,7 @@ from api.auth_api import app
 from services.db_service import get_env, validate_required_env
 from services.invitation_service import ensure_invitations_table
 from services.etl_jobs_service import ensure_etl_jobs_table
+from services.conversation_memory_service import ensure_copilot_tables
 from services.password_migration_service import migrate_all as _migrate_passwords
 
 
@@ -47,6 +48,11 @@ def _run_migrations() -> None:
             print(f"[FIAM boot] Migrated {n} plaintext password(s) → bcrypt", flush=True)
     except Exception as exc:
         print(f"[FIAM boot] Password migration warning: {exc}", flush=True)
+    try:
+        ensure_copilot_tables()
+        print("[FIAM boot] DB migrations OK (copilot conversation tables ready)", flush=True)
+    except Exception as exc:
+        print(f"[FIAM boot] Migration warning (copilot tables): {exc}", flush=True)
 
 
 _boot_check()

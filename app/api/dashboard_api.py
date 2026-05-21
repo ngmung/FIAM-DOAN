@@ -31,10 +31,19 @@ import unicodedata
 
 from services.db_service import get_db_connection, get_env, get_company_tax_code
 from services.risk_ml_inference import enrich_dashboard_df_with_ml
+from services.risk_score_calibration import calibrate_portfolio_dataframe, _BAND_TO_RISK_LEVEL
 from services.workspace_company_resolve import (
     repair_session_company_id,
     fetch_user_company_memberships,
 )
+from services.customer_scope_validator import validate_customer_scope_metrics, INVALID_DISPLAY
+from services.receivable_metrics import (
+    compute_customer_receivable_metrics,
+    OverdueStatus,
+    DataQualityStatus,
+    UNKNOWN_OVERDUE_DISPLAY,
+)
+from services.industry_intelligence import build_industry_debt_groups, keyword_bucket_vn
 from company_paths import get_company_path, get_project_root, set_tenant_tax_for_request
 from tenant_workspace import ensure_company_workspace, get_tenant_api_payload, get_safe_tenant_payload
 
@@ -54,11 +63,43 @@ except Exception:
         return pd.DataFrame()
 
 try:
-    from services.copilot_llm_service import ask_copilot_llm
+    from services.copilot_llm_service import (
+        ask_copilot_llm,
+        parse_forecast_period,
+        build_revenue_forecast,
+        _get_monthly_revenue_series,
+        detect_intent,
+    )
     LLM_AVAILABLE = True
-except Exception:
+except Exception as _llm_import_err:
+    import traceback as _tb
+    print(f"[copilot_import] LLM service unavailable: {_llm_import_err}", flush=True)
+    _tb.print_exc()
     LLM_AVAILABLE = False
+
+try:
+    from services.conversation_memory_service import (
+        create_conversation,
+        list_conversations,
+        get_conversation,
+        get_messages as get_conv_messages,
+        add_message,
+        delete_conversation,
+        update_conversation_title,
+        get_context_window,
+        extract_carried_entities,
+        build_history_prompt,
+        is_followup_question,
+        auto_title,
+    )
+    MEMORY_AVAILABLE = True
+except Exception as _mem_import_err:
+    print(f"[copilot_import] Conversation memory unavailable: {_mem_import_err}", flush=True)
+    MEMORY_AVAILABLE = False
     ask_copilot_llm = None
+    parse_forecast_period = None
+    build_revenue_forecast = None
+    _get_monthly_revenue_series = None
 
     def get_risk_explanation(customer_id):
         del customer_id
@@ -399,6 +440,14 @@ def _normalize_mart_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if "risk_level" not in out.columns and "final_risk_band" in out.columns:
         out["risk_level"] = out["final_risk_band"].astype(str).str.upper().str.strip()
 
+    # Sanity cap: aging_days_since_last_payment >= 9999 (sentinel) hoặc > 3650 (10 năm) → NaN
+    # Sentinel 9999 = KH không có lịch sử thanh toán trong gold_aging_features.py
+    if "aging_days_since_last_payment" in out.columns:
+        days_col = pd.to_numeric(out["aging_days_since_last_payment"], errors="coerce")
+        invalid_mask = (days_col >= 9999) | (days_col > 3650)
+        days_col = days_col.where(~invalid_mask, other=pd.NA)
+        out["aging_days_since_last_payment"] = days_col
+
     if "month" not in out.columns:
         out["month"] = ""
     out["month"] = out["month"].astype(str).str.strip()
@@ -729,13 +778,18 @@ def _risk_dashboard_v2_enrichment_by_customer(company_id) -> dict:
         if not k:
             continue
         aging_days = None
-        if "aging_days_since_last_payment" in df.columns:
-            try:
-                ad = float(row.get("aging_days_since_last_payment") or 0)
-                if 0 < ad < 5000:
-                    aging_days = int(ad)
-            except (TypeError, ValueError):
-                pass
+        # Ưu tiên aging_days_since_last_payment (từ gold aging pipeline).
+        # Fallback: avg_delay_days (từ pipeline cũ/khác). Đều là số ngày, không phải tiền.
+        for _days_col in ("aging_days_since_last_payment", "avg_delay_days"):
+            if _days_col in df.columns:
+                try:
+                    ad = float(row.get(_days_col) or 0)
+                    # Sanity: 0 < ad < 9999 (sentinel) và <= 3650 (10 năm)
+                    if 0 < ad < 9999 and ad <= 3650:
+                        aging_days = int(ad)
+                        break
+                except (TypeError, ValueError):
+                    pass
         lpd = row.get("last_payment_date")
         if lpd is None or (isinstance(lpd, float) and pd.isna(lpd)):
             lpd_s = None
@@ -791,6 +845,19 @@ def _compute_top_risk_records(df, limit):
     if latest.empty:
         return []
 
+    # Portfolio-level total outstanding — used for scope validation below.
+    portfolio_outstanding = float(
+        pd.to_numeric(latest.get("cumulative_outstanding", pd.Series(dtype=float)), errors="coerce")
+        .fillna(0).sum()
+    )
+
+    print(
+        f"[TRACE_CUSTOMER_SCOPE] rows_before_agg={len(df)}, "
+        f"rows_after_latest={len(latest)}, "
+        f"portfolio_outstanding_total={portfolio_outstanding:.0f}, "
+        f"source_cols={list(latest.columns)}"
+    )
+
     if "cumulative_outstanding" in latest.columns:
         max_outstanding = float(latest["cumulative_outstanding"].max())
         if max_outstanding > 0:
@@ -803,18 +870,58 @@ def _compute_top_risk_records(df, limit):
     else:
         latest["composite_score"] = latest["risk_score_100"] / 100
 
+    # ── Zero-debt hard rule: customers with no current exposure cannot be top risk ─
+    # Extract overdue_days for each customer to apply the zero-debt test.
+    def _overdue_days_tmp(row) -> int:
+        for col in ("aging_days_since_last_payment", "avg_delay_days"):
+            v = getattr(row, col, None)
+            if v is not None and not (isinstance(v, float) and pd.isna(v)):
+                try:
+                    vi = int(v)
+                    if 0 < vi < 9999:
+                        return vi
+                except (TypeError, ValueError):
+                    pass
+        return 0
+
+    latest["_odtmp"] = latest.apply(_overdue_days_tmp, axis=1)
+    _outstanding_col = "cumulative_outstanding" if "cumulative_outstanding" in latest.columns else "outstanding"
+    zero_debt_mask = (
+        (pd.to_numeric(latest.get(_outstanding_col, pd.Series(0, index=latest.index)), errors="coerce").fillna(0) <= 0)
+        & (latest["_odtmp"] <= 0)
+    )
+    if zero_debt_mask.any():
+        n_zero = int(zero_debt_mask.sum())
+        print(
+            f"[TRACE_RISK_SEMANTIC_SPLIT] _compute_top_risk_records: capping "
+            f"{n_zero} zero-debt customers (outstanding=0 AND overdue_days=0) "
+            f"from top-collection-risk ranking",
+            flush=True,
+        )
+        latest.loc[zero_debt_mask, "composite_score"] = latest.loc[
+            zero_debt_mask, "composite_score"
+        ].clip(upper=0.25)
+    latest.drop(columns=["_odtmp"], inplace=True, errors="ignore")
+
+    # ── Portfolio-aware display score calibration ────────────────────────────
+    # Calibrate BEFORE sorting so display_risk_score_100 is ready for the response.
+    # Sorting / ranking still uses raw risk_score_100 via composite_score.
+    if "cumulative_outstanding" in latest.columns and "outstanding" not in latest.columns:
+        latest["outstanding"] = latest["cumulative_outstanding"]
+    latest = calibrate_portfolio_dataframe(latest)
+
     top = latest.nlargest(limit, "composite_score")
 
     result = []
     for idx, row in enumerate(top.itertuples(index=False), start=1):
-        total_debt = int(getattr(row, "cumulative_sales", 0) or 0)
-
+        # Use cumulative_outstanding (actual unpaid balance = sales − payments),
+        # NEVER cumulative_sales (all-time invoicing — revenue, not receivable).
         outstanding_raw = getattr(row, "cumulative_outstanding", 0)
         try:
-            outstanding_debt = int(outstanding_raw or 0)
+            customer_outstanding = float(outstanding_raw or 0)
         except (ValueError, TypeError):
-            outstanding_debt = 0
-        outstanding_debt = max(outstanding_debt, 0)
+            customer_outstanding = 0.0
+        customer_outstanding = max(customer_outstanding, 0.0)
 
         cid = getattr(row, "customer_id", "")
         raw_name = getattr(row, "customer_name", None)
@@ -823,14 +930,82 @@ def _compute_top_risk_records(df, limit):
         else:
             name = str(raw_name).strip() or f"KH-{cid}"
 
+        # Use calibrated display score (never raw risk_score_100 for display)
+        ai_score = float(getattr(row, "display_risk_score_100", None) or getattr(row, "risk_score_100", 0) or 0)
+
+        print(
+            f"[TRACE_CUSTOMER_SCOPE] customer_id={cid}, customer_name={name!r}, "
+            f"cumulative_sales={getattr(row, 'cumulative_sales', 0):.0f}, "
+            f"cumulative_outstanding={customer_outstanding:.0f}"
+        )
+
+        # ── Compute overdue via shared metric contract ────────────────────────
+        row_dict = row._asdict() if hasattr(row, "_asdict") else {}
+        metrics = compute_customer_receivable_metrics(
+            row_dict,
+            customer_id=str(cid),
+            customer_name=name,
+            customer_outstanding=customer_outstanding,
+            portfolio_total=portfolio_outstanding,
+            ai_warning_score=ai_score,
+            collection_priority=0.0,
+            source_function="_compute_top_risk_records",
+        )
+
+        print(
+            f"[TRACE_METRIC_CONTRACT] customer_id={cid}, "
+            f"overdue_status={metrics.overdue_status.value}, "
+            f"overdue_amount={metrics.overdue_amount}, "
+            f"dq_status={metrics.data_quality_status.value}"
+        )
+
+        if metrics.data_quality_status == DataQualityStatus.INVALID:
+            # Suppress the record — do not show invalid money amounts to the user.
+            continue
+
+        # ── Determine overdue_debt for API response ───────────────────────────
+        # NEVER set overdue_debt = total_debt unless every unpaid invoice is
+        # confirmed past due.  Use None (unknown) when per-invoice data unavailable.
+        if metrics.overdue_status == OverdueStatus.UNKNOWN:
+            overdue_debt_out: int | None = None   # UI shows UNKNOWN_OVERDUE_DISPLAY
+        elif metrics.overdue_status == OverdueStatus.KNOWN_ZERO:
+            overdue_debt_out = 0
+        else:
+            # ESTIMATED: use outstanding as conservative upper-bound
+            overdue_debt_out = int(customer_outstanding)
+
+        # Legacy scope validation for backward-compat warnings
+        scope = validate_customer_scope_metrics(
+            customer_id=str(cid),
+            customer_name=name,
+            customer_outstanding=customer_outstanding,
+            customer_overdue=float(metrics.overdue_amount or 0),
+            portfolio_total_outstanding=portfolio_outstanding,
+            risky_portfolio_debt=0.0,
+            source_function="_compute_top_risk_records",
+            source_columns=["cumulative_outstanding"],
+        )
+
         result.append({
             "rank": idx,
             "customer_id": str(cid),
             "name": name,
-            "total_debt": total_debt,
-            "overdue_debt": outstanding_debt,
-            "risk_score": int(getattr(row, "risk_score_100", 0)),
+            # total_debt = outstanding balance (sales − payments) for this customer only.
+            "total_debt": int(customer_outstanding),
+            # overdue_debt = None when due-date data is unavailable; 0 when no overdue confirmed;
+            # int(outstanding) as conservative estimate when aging days > 0.
+            "overdue_debt": overdue_debt_out,
+            "overdue_status": metrics.overdue_status.value,
+            "risk_score": int(ai_score),
+            "data_quality_status": metrics.data_quality_status.value,
+            "data_quality_warning": scope.warning_message,
+            "data_quality_message": metrics.data_quality_message or None,
         })
+
+    # Re-assign contiguous ranks after any suppressed records.
+    for i, rec in enumerate(result, start=1):
+        rec["rank"] = i
+
     return result
 
 
@@ -1052,31 +1227,8 @@ def _aging_distribution_pct(aging_days):
 
 
 def _ar_industry_bucket_vn(customer_name) -> str:
-    """Gom nhóm ngành từ tên KH khi mart không có cột ngành — phục vụ biểu đồ 'Top ngành'."""
-    n = _norm_vn_name(customer_name or "")
-    if any(
-        k in n
-        for k in (
-            "xay dung",
-            "xay lap",
-            "thi cong",
-            "co khi",
-            "betong",
-            "be tong",
-            "vat lieu",
-            "xd ",
-            " xd",
-            "ncc vl",
-        )
-    ):
-        return "Xây dựng / vật liệu"
-    if any(k in n for k in ("thuong mai", " thuong mai", "tm ", " tm", "phan phoi", "mua ban", " logistics")):
-        return "Thương mại"
-    if any(k in n for k in ("san xuat", "che bien", "nha may", "diet may")):
-        return "Sản xuất"
-    if any(k in n for k in ("dich vu", "tu van", "bao tri", "van tai")):
-        return "Dịch vụ"
-    return "Khác"
+    """Delegate to shared industry_intelligence service."""
+    return keyword_bucket_vn(customer_name or "")
 
 
 def _ar_aging_days_for_row(row, customer_id: str, aging_by_cid: dict, use_enrich: bool) -> float:
@@ -1185,34 +1337,18 @@ def _ar_industry_breakdown_latest(latest: pd.DataFrame, merged_cum, top_n: int =
     if latest.empty:
         return []
     if "outstanding" in latest.columns:
-        work = latest.copy()
+        work = latest
     else:
         work = latest.merge(merged_cum[["customer_id", "outstanding"]], on="customer_id", how="left")
-    work = work[work["outstanding"] > 0].copy()
-    if work.empty:
-        return []
-    if "customer_name" not in work.columns:
-        return []
-    buckets = {}
-    for _, row in work.iterrows():
-        ind = _ar_industry_bucket_vn(row.get("customer_name"))
-        buckets.setdefault(ind, 0.0)
-        buckets[ind] += _finite_num(row.get("outstanding"), 0.0)
-    total = _finite_num(sum(buckets.values()), 0.0)
-    if total <= 0:
-        return []
-    items = sorted(buckets.items(), key=lambda x: x[1], reverse=True)[:top_n]
-    out = []
-    for label, v in items:
-        vv = _finite_num(v, 0.0)
-        out.append(
-            {
-                "label": label,
-                "billion": round(_finite_num(vv / 1e9, 0.0), 2),
-                "percent": round(_finite_num(vv / total * 100, 0.0), 1),
-            }
-        )
-    return out
+    result = build_industry_debt_groups(work)
+    return [
+        {
+            "label":   g["industry_name"],
+            "billion": round(_finite_num(g["total_outstanding"] / 1e9, 0.0), 2),
+            "percent": g["percentage_of_portfolio"],
+        }
+        for g in result["groups"][:top_n]
+    ]
 
 
 def _ar_forecast_billion_and_confidence(df: pd.DataFrame):
@@ -1740,20 +1876,31 @@ def get_debt_distribution():
 
     # Lấy risk_level mới nhất của mỗi customer
     latest = get_latest_per_customer(df)
-    if latest.empty or "risk_level" not in latest.columns:
+    if latest.empty:
         return jsonify({"ok": True, "total_billion": 0, "data": []})
 
-    # ✅ FIX: Normalize risk_level về uppercase để tránh case sensitivity
-    latest = latest.copy()
-    latest["risk_level"] = latest["risk_level"].astype(str).str.upper().str.strip()
+    # Apply calibrated display scores → derive calibrated risk level for donut
+    if "outstanding" not in latest.columns:
+        latest = latest.copy()
+        latest["outstanding"] = 0.0
+    latest = calibrate_portfolio_dataframe(latest)
 
-    merged = latest[["customer_id", "risk_level"]].merge(
+    # Map calibrated band → uppercase risk level (LOW/MEDIUM/HIGH)
+    latest["_calibrated_risk_level"] = latest["display_risk_band"].map(_BAND_TO_RISK_LEVEL).fillna("LOW")
+
+    # Fall back to raw risk_level when calibration column is absent
+    if "risk_level" not in latest.columns:
+        latest["risk_level"] = latest["_calibrated_risk_level"]
+
+    merged = latest[["customer_id", "_calibrated_risk_level"]].rename(
+        columns={"_calibrated_risk_level": "risk_level"}
+    ).merge(
         cum_per_customer[["customer_id", "outstanding"]],
         on="customer_id",
         how="left"
     )
 
-    # Group theo risk_level
+    # Group theo calibrated risk_level
     grouped = merged.groupby("risk_level")["outstanding"].sum()
     total = _finite_num(float(grouped.sum()), 0.0)
 
@@ -3527,7 +3674,7 @@ def _priority_action_cards_vn(
             "body_lines": [
                 "Nhóm C / score cao — quy trình legal partner nếu vượt SLA nội bộ.",
             ],
-            "impact": "Giảm rủi ro vỡ nợ ~24%",
+            "impact": "Giảm rủi ro thanh toán ~24%",
             "action_key": "view_risk",
             "action_label": "CHUYỂN NHÓM",
         },
@@ -3655,7 +3802,7 @@ def _build_priority_suggestions_studio(
             "today_focus": _today_focus_lines_from_mart(latest, open_ct),
             "impact_metrics": [
                 {"label": "Thu hồi thêm (ước tính)", "value": f"+{exp_bn:.2f} tỷ", "hint": f"+{min(18, int(6 + exp_bn * 4))}%"},
-                {"label": "Giảm rủi ro vỡ nợ", "value": "~18%", "hint": "+6% vs baseline"},
+                {"label": "Giảm rủi ro thanh toán", "value": "~18%", "hint": "+6% vs baseline"},
                 {"label": "Cải thiện DSO", "value": "-6.2 ngày", "hint": "-1.8 ngày"},
             ],
             "top_accounts": top_accounts,
@@ -4060,6 +4207,16 @@ def get_cashflow_forecast():
     baseline_monthly_b = round(avg_monthly_payment / 1e9, 2)
     baseline_daily_b = round(daily_inflow / 1e9, 4)
 
+    data_range_cf = (
+        f"{monthly_payment.index[0]} → {monthly_payment.index[-1]}"
+        if len(monthly_payment) > 0 else ""
+    )
+    cv_label = f"CV={round(std_val / mean_val, 2)}" if len(monthly_payment) >= 3 and mean_val > 0 else "ít dữ liệu"
+    conf_rationale_cf = (
+        f"Hệ số biến thiên {cv_label} — "
+        + ("ổn định cao" if confidence >= 85 else "ổn định trung bình" if confidence >= 70 else "biến động lớn")
+    )
+
     return jsonify({
         "ok": True,
         "data": {
@@ -4071,6 +4228,19 @@ def get_cashflow_forecast():
             "baseline_daily_billion": baseline_daily_b,
             "message": f"Dự báo dựa trên trung bình {recent_n} tháng gần nhất; "
                        f"đường thực tế ước lượng từ thanh toán tháng liền trước.",
+            "basis_details": {
+                "data_range":          data_range_cf,
+                "n_months":            len(monthly_payment),
+                "rolling_n":           recent_n,
+                "rolling_avg_billion": baseline_monthly_b,
+                "method":              f"Trung bình động {recent_n} tháng gần nhất",
+                "confidence_rationale": conf_rationale_cf,
+                "limitations": [
+                    "Không tính biến động thị trường bên ngoài",
+                    "Ước tính từ dữ liệu lịch sử — sai lệch thực tế là bình thường",
+                    "Độ tin cậy là heuristic dựa trên CV, không đảm bảo chính xác",
+                ],
+            },
         }
     })
 
@@ -4162,33 +4332,34 @@ def get_revenue_forecast():
                     f"{prev_months[0]} → {prev_months[-1]}"
                 )
 
-        days = [1, 5, 10, 15, 20, 25, 30]
-        prev_total = float(monthly_sales.iloc[-2])
-        prev_daily = prev_total / 30 if prev_total else daily_inflow
-
-        historical_points = []
-        for d in days:
-            c = prev_daily * d * (1.01 if d >= 20 else 1.0)
-            historical_points.append({
-                "day": f"Thực tế · ngày {d}",
+        # Historical: one point per actual month (YYYY-MM label)
+        historical_points = [
+            {
+                "day": str(month_key)[:7],
                 "segment": "actual",
-                "day_index": d,
-                "value_billion": round(c / 1e9, 2),
-            })
+                "value_billion": round(float(val) / 1e9, 2),
+            }
+            for month_key, val in monthly_sales.items()
+        ]
+
+        # Determine the next-month label for the single forecast point
+        _last_m_str = str(monthly_sales.index[-1])[:7]
+        try:
+            _lm = datetime.strptime(_last_m_str, "%Y-%m")
+            _nm = (_lm.replace(day=28) + timedelta(days=4)).replace(day=1)
+            next_month_label = _nm.strftime("%Y-%m")
+        except Exception:
+            next_month_label = "forecast"
 
         band_pct = max(0.06, min(0.28, (100.0 - confidence) / 100.0 * 0.35))
-        points = []
-        for d in days:
-            cumulative = daily_inflow * d * (1.02 if d >= 20 else 1.0)
-            v_b = round(cumulative / 1e9, 2)
-            points.append({
-                "day": f"Dự báo · ngày {d}",
-                "segment": "forecast",
-                "day_index": d,
-                "value_billion": v_b,
-                "upper_billion": round(v_b * (1 + band_pct), 2),
-                "lower_billion": round(max(0.0, v_b * (1 - band_pct)), 2),
-            })
+        v_b = round(avg_monthly / 1e9, 2)
+        points = [{
+            "day": next_month_label,
+            "segment": "forecast",
+            "value_billion": v_b,
+            "upper_billion": round(v_b * (1 + band_pct), 2),
+            "lower_billion": round(max(0.0, v_b * (1 - band_pct)), 2),
+        }]
 
         col_label = "doanh thu" if sales_col == "total_sales" else "thanh toán"
         period_type_fc = gran_fc["period_type"]
@@ -4211,6 +4382,22 @@ def get_revenue_forecast():
             )
 
         total_b = round(avg_monthly / 1e9, 2)
+        data_range_rf = (
+            f"{monthly_sales.index[0]} → {monthly_sales.index[-1]}"
+            if len(monthly_sales) > 0 else ""
+        )
+        if len(monthly_sales) >= 3:
+            rf_mean = float(monthly_sales.tail(3).mean())
+            rf_std  = float(monthly_sales.tail(3).std())
+            rf_cv   = rf_std / rf_mean if rf_mean > 0 else 0
+            rf_cv_label = f"CV={round(rf_cv, 2)}"
+            rf_conf_rationale = (
+                f"Hệ số biến thiên {rf_cv_label} — "
+                + ("ổn định cao" if confidence >= 85 else "ổn định trung bình" if confidence >= 70 else "biến động lớn")
+            )
+        else:
+            rf_conf_rationale = "Ít dữ liệu (< 3 tháng) — độ tin cậy thấp"
+
         return jsonify({
             "ok": True,
             "data": {
@@ -4227,6 +4414,21 @@ def get_revenue_forecast():
                 "baseline_daily_billion": round(daily_inflow / 1e9, 4),
                 "message": forecast_msg,
                 "summary": forecast_msg,
+                "basis_details": {
+                    "data_range":           data_range_rf,
+                    "n_months":             len(monthly_sales),
+                    "rolling_n":            recent_n,
+                    "rolling_avg_billion":  total_b,
+                    "col_used":             col_label,
+                    "method":               f"Trung bình động {recent_n} tháng ({col_label})",
+                    "confidence_rationale": rf_conf_rationale,
+                    "limitations": [
+                        "Không tính biến động thị trường bên ngoài",
+                        "Không phân tích mùa vụ đa năm",
+                        "Ước tính từ dữ liệu lịch sử — sai lệch thực tế là bình thường",
+                        "Độ tin cậy là heuristic dựa trên CV, không đảm bảo chính xác",
+                    ],
+                },
             },
         })
 
@@ -4540,7 +4742,15 @@ def copilot_ask():
                    else "Tăng tần suất nhắc nợ và theo dõi sát.")
             )
         else:
-            top1 = latest.nlargest(1, "risk_score_100")
+            # Only consider customers with actual debt for collection risk ranking.
+            _risk_pool = (
+                latest[latest["outstanding"].fillna(0) > 0]
+                if "outstanding" in latest.columns
+                else latest
+            )
+            if _risk_pool.empty:
+                _risk_pool = latest
+            top1 = _risk_pool.nlargest(1, "risk_score_100")
             if len(top1) > 0:
                 t = top1.iloc[0]
                 t_name = _safe_name(t)
@@ -4549,16 +4759,16 @@ def copilot_ask():
             else:
                 t_name, t_score, t_debt = "N/A", 0, 0.0
             items = [
-                {"label": "KH rủi ro cao nhất", "value": t_name[:35]},
-                {"label": "Risk score", "value": f"{t_score}/100"},
-                {"label": "Outstanding", "value": _fmt_billion(t_debt)},
+                {"label": "KH rủi ro thu hồi cao nhất", "value": t_name[:35]},
+                {"label": "Rủi ro thu hồi", "value": f"{t_score}/100"},
+                {"label": "Dư nợ", "value": _fmt_billion(t_debt)},
             ]
             answer = (
                 ctx_prefix
-                + f"🔎 Để giải thích risk score của KH cụ thể, hỏi: 'Vì sao [tên KH] rủi ro cao?'\n\n"
-                f"KH rủi ro cao nhất hiện tại: {t_name} (score {t_score}/100), "
+                + f"🔎 Để giải thích rủi ro thu hồi của KH cụ thể, hỏi: 'Vì sao [tên KH] rủi ro cao?'\n\n"
+                f"KH rủi ro thu hồi cao nhất hiện tại: {t_name} (score {t_score}/100), "
                 f"nợ {_fmt_billion(t_debt)}.\n\n"
-                f"Risk score tính từ: tỷ lệ thanh toán, thời gian trễ hạn, quy mô công nợ và lịch sử."
+                f"Rủi ro thu hồi tính từ: tỷ lệ quá hạn, số ngày trễ, quy mô công nợ và tín hiệu hành vi."
             )
         return _ok(answer, items, has_action=False)
 
@@ -4659,18 +4869,31 @@ def copilot_ask():
     if _q("rủi ro cao", "khách hàng rủi ro", "kh rủi ro", "ai rủi ro",
           "cao nhất", "top rủi ro", "nhóm rủi ro", "danh sách rủi ro",
           "rủi ro nhất", "nguy hiểm nhất"):
-        top5 = latest.nlargest(5, "risk_score_100")
+        # Zero-debt customers must NOT appear in collection risk ranking.
+        _coll_pool = (
+            latest[latest["outstanding"].fillna(0) > 0]
+            if "outstanding" in latest.columns
+            else latest
+        )
+        if _coll_pool.empty:
+            _coll_pool = latest
+        top5 = _coll_pool.nlargest(5, "risk_score_100")
+        print(
+            f"[TRACE_RISK_SEMANTIC_SPLIT] INTENT9: collection_pool={len(_coll_pool)} "
+            f"(excluded {len(latest) - len(_coll_pool)} zero-debt)",
+            flush=True,
+        )
         items = []
         for _, row in top5.iterrows():
             name = _safe_name(row)
             items.append({
-                "label": f"{name[:35]}{'...' if len(name) > 35 else ''} (Risk {int(row['risk_score_100'])}/100)",
+                "label": f"{name[:35]}{'...' if len(name) > 35 else ''} (Rủi ro thu hồi {int(row['risk_score_100'])}/100)",
                 "value": _fmt_billion(row.get("outstanding", 0)),
             })
         answer = (
             ctx_prefix
-            + f"🔴 Top 5 khách hàng có điểm rủi ro cao nhất (/{total_customers} KH):\n\n"
-            f"Xếp hạng dựa trên model ML — tín hiệu: tỷ lệ thanh toán, thời gian trễ, quy mô công nợ."
+            + f"🔴 Top 5 khách hàng có rủi ro thu hồi cao nhất (/{total_customers} KH):\n\n"
+            f"Xếp hạng theo rủi ro thu hồi hiện tại — ưu tiên khách hàng có công nợ chưa thu."
         )
         return _ok(answer, items, has_action=True)
 
@@ -4684,67 +4907,117 @@ def copilot_ask():
         )
 
     # ════════════════════════════════════════════════════════════════════════
-    # INTENT 10 — forecast_revenue: Dự báo doanh thu tháng tới
+    # INTENT 10 — forecast_revenue: Dự báo doanh thu với temporal parsing
     # ════════════════════════════════════════════════════════════════════════
+    _orig_question = (data.get("question") or "").strip()  # preserve casing for temporal parse
     if _q("dự báo", "tháng tới", "30 ngày", "tương lai",
           "revenue forecast", "forecast revenue", "dự kiến thu", "kỳ tới",
           "tháng sau", "tuần tới", "doanh thu tháng",
-          "forecast", "next month", "predict", "dự kiến doanh"):
-        # Ưu tiên total_sales (doanh thu thực); fallback sang total_payment
-        if "total_sales" in df.columns:
-            monthly_revenue = df.groupby("month")["total_sales"].sum().sort_index()
-            revenue_label = "doanh thu"
-        elif "total_payment" in df.columns:
-            monthly_revenue = df.groupby("month")["total_payment"].sum().sort_index()
-            revenue_label = "thanh toán thu hồi"
-        else:
-            monthly_revenue = pd.Series(dtype=float)
-            revenue_label = "doanh thu"
-        if len(monthly_revenue) < 2:
-            return _ok("Chưa đủ dữ liệu để dự báo doanh thu tháng tới.", [])
-        recent_n = min(3, len(monthly_revenue))
-        avg = float(monthly_revenue.tail(recent_n).mean())
-        prev_avg = float(monthly_revenue.iloc[:-1].tail(recent_n).mean()) if len(monthly_revenue) >= 2 else avg
-        delta_pct = round((avg - prev_avg) / prev_avg * 100, 1) if prev_avg > 0 else 0.0
-        trend_str = f"+{delta_pct:.1f}%" if delta_pct > 0 else f"{delta_pct:.1f}%"
-        trend_word = "Tăng" if delta_pct > 0 else ("Giảm" if delta_pct < 0 else "Ổn định")
-        if recent_n >= 3:
-            std = float(monthly_revenue.tail(3).std())
-            cv = std / avg if avg > 0 else 0
-            conf_pct = max(60, min(95, 95 - cv * 70))
-            confidence_str = "Cao" if conf_pct >= 85 else ("Trung bình" if conf_pct >= 70 else "Thấp")
-        else:
-            conf_pct = 70.0
-            confidence_str = "Trung bình"
+          "forecast", "next month", "predict", "dự kiến doanh",
+          "năm tới", "quý tới", "next year", "next quarter",
+          "2025", "2026", "2027"):
+
+        print(
+            f"[copilot_v1] intent=revenue_forecast question={_orig_question!r} "
+            f"handler=v1/INTENT10",
+            flush=True,
+        )
+
         total_sales_all   = float(df["total_sales"].sum())   if "total_sales"   in df.columns else 0.0
         total_payment_all = float(df["total_payment"].sum()) if "total_payment" in df.columns else 0.0
         payment_rate = (total_payment_all / total_sales_all * 100) if total_sales_all > 0 else 0.0
+
+        # ── Use new deterministic engine when available ───────────────────────
+        if (
+            parse_forecast_period is not None
+            and build_revenue_forecast is not None
+            and _get_monthly_revenue_series is not None
+        ):
+            monthly_series = _get_monthly_revenue_series(df)
+            print(
+                f"[copilot_v1] monthly_series_len={len(monthly_series)} "
+                f"last_period={monthly_series.index[-1] if len(monthly_series) > 0 else 'N/A'}",
+                flush=True,
+            )
+            if len(monthly_series) >= 3:
+                last_period_ts = pd.Period(str(monthly_series.index[-1]), "M").to_timestamp()
+                target_period = parse_forecast_period(_orig_question, reference_date=last_period_ts)
+                fr = build_revenue_forecast(monthly_series, target_period)
+                print(
+                    f"[copilot_v1] target_period={target_period} "
+                    f"forecast_insufficient={fr.get('insufficient', False)} "
+                    f"predicted={fr.get('predicted_fmt', 'N/A')}",
+                    flush=True,
+                )
+                if fr.get("insufficient"):
+                    return _ok("Chưa đủ dữ liệu lịch sử để dự báo đáng tin cậy.", [])
+
+                period_label = target_period.get("label", "kỳ tới")
+                predicted_fmt = fr["predicted_fmt"]
+                confidence = fr["confidence"]
+                basis = fr["basis"]
+                trend_note = fr.get("trend_note", "")
+                months_used = fr["months_used"]
+                months_ahead = fr["months_ahead"]
+
+                answer_lines = [
+                    f"📈 Dự báo doanh thu {period_label}: ~{predicted_fmt}",
+                    "",
+                    f"Cơ sở: {basis}",
+                ]
+                if trend_note:
+                    answer_lines.append(f"Xu hướng: {trend_note}")
+                answer_lines += [
+                    f"Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%",
+                    "",
+                    f"Độ tin cậy: {confidence}",
+                    "",
+                    "Giới hạn dự báo:",
+                    f"- Dựa trên {months_used} tháng lịch sử — không tính biến động thị trường.",
+                ]
+                if months_ahead > 6:
+                    answer_lines.append(f"- Dự báo {months_ahead} tháng xa — độ không chắc chắn tăng theo thời gian.")
+                answer_lines.append("- Kết quả thực tế có thể chênh lệch nếu có thay đổi đột ngột.")
+                if payment_rate < 70:
+                    answer_lines.append(f"\n⚠ Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi.")
+
+                items = [
+                    {"label": f"Dự báo {period_label}", "value": predicted_fmt},
+                    {"label": "Tỷ lệ thu tiền",         "value": f"{payment_rate:.1f}%"},
+                    {"label": "Độ tin cậy",              "value": confidence},
+                    {"label": "Kỳ dự báo",               "value": period_label},
+                    {"label": "Số tháng phân tích",      "value": f"{months_used} tháng"},
+                ]
+                return _ok("\n".join(answer_lines), items)
+
+        # ── Legacy fallback (engine unavailable or < 3 months data) ──────────
+        if "total_sales" in df.columns:
+            monthly_revenue = df.groupby("month")["total_sales"].sum().sort_index()
+        elif "total_payment" in df.columns:
+            monthly_revenue = df.groupby("month")["total_payment"].sum().sort_index()
+        else:
+            monthly_revenue = pd.Series(dtype=float)
+
+        if len(monthly_revenue) < 2:
+            return _ok("Chưa đủ dữ liệu lịch sử để dự báo đáng tin cậy.", [])
+
+        recent_n = min(3, len(monthly_revenue))
+        avg = float(monthly_revenue.tail(recent_n).mean())
         last_month = str(monthly_revenue.index[-1]) if len(monthly_revenue) > 0 else "gần nhất"
+        nxt = pd.Period(last_month, "M") + 1
+        nxt_label = f"Tháng {nxt.month}/{nxt.year}"
         answer_lines = [
-            f"📈 Dự báo {revenue_label} tháng tới: ~{_fmt_billion(avg)}",
+            f"📈 Dự báo doanh thu {nxt_label}: ~{_fmt_billion(avg)}",
             "",
-            f"Cơ sở dự báo: Trung bình {revenue_label} {recent_n} tháng gần nhất (đến {last_month})",
-            f"Xu hướng: {trend_word} {trend_str} so với tháng trước",
+            f"Cơ sở dự báo: Trung bình {recent_n} tháng gần nhất (đến {last_month})",
             f"Tỷ lệ thu tiền / doanh số: {payment_rate:.1f}%",
-            "",
-            f"Độ tin cậy: {confidence_str} ({conf_pct:.0f}%)",
-            "",
-            "Giới hạn dự báo:",
-            f"- Dựa trên {recent_n} tháng dữ liệu lịch sử — không tính biến động thị trường.",
-            "- Kết quả thực tế có thể chênh lệch nếu có thay đổi đột ngột về kinh doanh.",
         ]
-        if payment_rate < 70:
-            answer_lines.append(f"\n⚠ Tỷ lệ thu tiền {payment_rate:.0f}% còn thấp — đẩy mạnh thu hồi để đạt dự báo.")
-        if delta_pct < -5:
-            answer_lines.append("⚠ Doanh số đang giảm — rà soát kế hoạch kinh doanh tháng tới.")
         items = [
-            {"label": "Dự báo tháng tới",    "value": _fmt_billion(avg)},
-            {"label": "So với tháng trước",  "value": trend_str},
+            {"label": f"Dự báo {nxt_label}", "value": _fmt_billion(avg)},
             {"label": "Số tháng phân tích",  "value": f"{recent_n} tháng"},
             {"label": "Tỷ lệ thu tiền",      "value": f"{payment_rate:.1f}%"},
-            {"label": "Độ tin cậy",          "value": confidence_str},
         ]
-        return _ok(ctx_prefix + "\n".join(answer_lines), items)
+        return _ok("\n".join(answer_lines), items)
 
     # ════════════════════════════════════════════════════════════════════════
     # INTENT 11 — Gợi ý / chiến lược giảm nợ
@@ -4980,6 +5253,29 @@ def copilot_ask_v2():
         how="left",
     )
 
+    # ─── Enrich latest với aging_days_since_last_payment từ v2 mart (nếu có) ──
+    # Mart chính (risk_dashboard_table.csv) chỉ có collection_gap (số tiền),
+    # v2 mart mới có aging_days_since_last_payment hoặc avg_delay_days (số ngày thực).
+    if "aging_days_since_last_payment" not in latest.columns:
+        aging_map: dict = {}
+        for _cid in requested_ids:
+            v2 = _risk_dashboard_v2_enrichment_by_customer(_cid)
+            for cust_id, v2_info in v2.items():
+                ad = v2_info.get("aging_days_since_last_payment")
+                if ad is not None and isinstance(ad, (int, float)) and 0 < int(ad) <= 3650:
+                    aging_map[str(cust_id)] = int(ad)
+        if aging_map and "customer_id" in latest.columns:
+            latest = latest.copy()
+            latest["aging_days_since_last_payment"] = (
+                latest["customer_id"].astype(str).map(aging_map)
+            )
+            n_enriched = latest["aging_days_since_last_payment"].notna().sum()
+            print(
+                f"[copilot_ask_v2] enriched aging_days_since_last_payment "
+                f"for {n_enriched}/{len(latest)} customers from v2 mart",
+                flush=True,
+            )
+
     # ─── alerts + tasks từ tất cả công ty ────────────────────────────────────
     alerts_list: list = []
     tasks_list: list = []
@@ -5007,6 +5303,15 @@ def copilot_ask_v2():
     except Exception:
         pass
 
+    # ─── debug: log request context ──────────────────────────────────────────
+    print(
+        f"[copilot_v2] question={question!r} "
+        f"role={role} display_year={display_year} "
+        f"companies={[c['company_id'] for c in companies_loaded]} "
+        f"df_shape={df.shape} df_cols={list(df.columns[:10])}",
+        flush=True,
+    )
+
     # ─── call LLM service ────────────────────────────────────────────────────
     try:
         result = ask_copilot_llm(
@@ -5020,6 +5325,8 @@ def copilot_ask_v2():
             companies=companies_loaded,
         )
     except Exception as exc:
+        import traceback
+        traceback.print_exc()
         result = {
             "answer": f"⚠ LLM gặp lỗi không mong đợi ({type(exc).__name__}). Vui lòng thử lại.",
             "items": [],
@@ -5031,7 +5338,390 @@ def copilot_ask_v2():
             "source": f"error:{type(exc).__name__}",
         }
 
+    print(
+        f"[copilot_v2_done] intent={result.get('intent','?')} "
+        f"source={result.get('source','?')} "
+        f"answer_preview={result.get('answer','')[:120]!r}",
+        flush=True,
+    )
     return jsonify({"ok": True, "data": result})
+
+
+# ═══════════════════════════════════════════════════════════
+# COPILOT CONVERSATION MEMORY
+# ═══════════════════════════════════════════════════════════
+
+@dashboard_bp.route("/copilot/conversations", methods=["POST"])
+def create_copilot_conversation():
+    """Create a new conversation session.
+    Body: {title?}  — title is optional; if omitted a default is used.
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": False, "message": "Conversation memory unavailable"}), 503
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    if not workspace_id:
+        return jsonify({"ok": False, "message": "Workspace không xác định"}), 400
+
+    data = request.get_json() or {}
+    title = (data.get("title") or "Cuộc hội thoại mới").strip()[:255]
+    user_id = int(user["user_id"])
+
+    conv_id = create_conversation(workspace_id, user_id, title)
+    if conv_id is None:
+        return jsonify({"ok": False, "message": "Không tạo được cuộc hội thoại"}), 500
+
+    return jsonify({
+        "ok": True,
+        "data": {"id": conv_id, "title": title, "workspace_id": workspace_id, "message_count": 0},
+    }), 201
+
+
+@dashboard_bp.route("/copilot/conversations", methods=["GET"])
+def list_copilot_conversations():
+    """List recent conversations for the current user (workspace-scoped)."""
+    user, err = _require_auth()
+    if err:
+        return err
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": True, "data": []})
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    if not workspace_id:
+        return jsonify({"ok": True, "data": []})
+
+    user_id = int(user["user_id"])
+    convs = list_conversations(workspace_id, user_id)
+    return jsonify({"ok": True, "data": convs})
+
+
+@dashboard_bp.route("/copilot/conversations/<int:conv_id>/messages", methods=["GET"])
+def get_copilot_messages(conv_id: int):
+    """Get all messages for a conversation.  Workspace-isolation enforced."""
+    user, err = _require_auth()
+    if err:
+        return err
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": True, "data": []})
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    msgs = get_conv_messages(conv_id, workspace_id)
+    return jsonify({"ok": True, "data": msgs})
+
+
+@dashboard_bp.route("/copilot/conversations/<int:conv_id>/message", methods=["POST"])
+def send_copilot_message(conv_id: int):
+    """
+    Send a user message to an existing conversation and get an AI response.
+    Loads last 10 messages as context; carries over entity references.
+
+    Body: {question, dashboard_year?, role?, company_ids?}
+    [TRACE_COPILOT_MEMORY] [TRACE_CONVERSATION_CONTEXT] [TRACE_ENTITY_CARRY_FORWARD]
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": False, "message": "Conversation memory unavailable"}), 503
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    if not workspace_id:
+        return jsonify({"ok": False, "message": "Workspace không xác định"}), 400
+
+    # Verify conversation ownership (workspace isolation)
+    conv = get_conversation(conv_id, workspace_id)
+    if not conv:
+        return jsonify({"ok": False, "message": "Cuộc hội thoại không tồn tại hoặc không có quyền truy cập"}), 404
+
+    data = request.get_json() or {}
+    question = (data.get("question") or "").strip()
+    if not question:
+        return jsonify({"ok": False, "message": "Vui lòng nhập câu hỏi"}), 400
+
+    role = (data.get("role") or user.get("role") or "accountant").lower()
+    user_role = str(user.get("role") or "").strip()
+    _req_year = data.get("dashboard_year")
+    display_year = int(_req_year) if _req_year else 2025
+
+    # ── Resolve company scope (same logic as /ask-v2) ────────────────────────
+    requested_ids: list = []
+    raw_ids = data.get("company_ids")
+    if raw_ids and isinstance(raw_ids, list):
+        requested_ids = [str(c).strip() for c in raw_ids if c and str(c).strip()]
+
+    if user_role == "SuperAdmin":
+        if not requested_ids:
+            cid = str(user.get("company_id") or "").strip()
+            if cid:
+                requested_ids = [cid]
+    else:
+        allowed_ids: list = []
+        conn_m = None
+        try:
+            conn_m = get_db_connection()
+            if conn_m:
+                cur_m = conn_m.cursor(dictionary=True)
+                memberships = fetch_user_company_memberships(cur_m, int(user["user_id"]))
+                allowed_ids = [str(m["company_id"]).strip() for m in memberships if m.get("company_id")]
+                cur_m.close()
+        except Exception:
+            allowed_ids = []
+        finally:
+            if conn_m:
+                conn_m.close()
+        if not allowed_ids:
+            cid = str(user.get("company_id") or "").strip()
+            if cid:
+                allowed_ids = [cid]
+        if requested_ids:
+            requested_ids = [c for c in requested_ids if c in allowed_ids]
+        else:
+            requested_ids = allowed_ids
+
+    if not requested_ids:
+        requested_ids = [workspace_id]
+
+    # ── Load mart data ────────────────────────────────────────────────────────
+    dfs = []
+    companies_loaded = []
+    for cid in requested_ids:
+        cdf = load_dashboard_csv(cid, user_role)
+        if not cdf.empty:
+            cdf = cdf.copy()
+            cdf["_company_id"] = cid
+            dfs.append(cdf)
+            companies_loaded.append({"company_id": cid})
+
+    if not dfs:
+        no_data_reply = (
+            "Chưa có dữ liệu mart. Vui lòng cập nhật dữ liệu công nợ."
+        )
+        add_message(conv_id, "user", question)
+        add_message(conv_id, "assistant", no_data_reply)
+        return jsonify({"ok": True, "data": {
+            "answer": no_data_reply, "items": [], "has_action": False,
+            "suggested_questions": [], "source": "empty",
+        }})
+
+    df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+
+    # Resolve display year from mart data when not explicitly requested
+    if not _req_year and not df.empty and "month" in df.columns:
+        _m = str(df["month"].max())
+        if len(_m) >= 4 and _m[:4].isdigit():
+            display_year = int(_m[:4])
+
+    # Latest per-customer view — with cumulative outstanding (same contract as copilot_ask_v2)
+    # The mart CSV has no `outstanding` column; compute it as cumulative sales − payments
+    # so that get_top_risk_customer / get_high_risk_customer_list can filter collection exposure.
+    cum_m = df.groupby("customer_id").agg(
+        cum_sales=("total_sales", "sum"),
+        cum_payment=("total_payment", "sum"),
+    ).reset_index()
+    cum_m["outstanding"] = (cum_m["cum_sales"] - cum_m["cum_payment"]).clip(lower=0)
+    latest = get_latest_per_customer(df)
+    latest = latest.merge(cum_m[["customer_id", "outstanding", "cum_sales"]], on="customer_id", how="left")
+
+    # Alerts + tasks across companies
+    alerts: list = []
+    tasks_list: list = []
+    conn_at = None
+    try:
+        conn_at = get_db_connection()
+        if conn_at:
+            cur_at = conn_at.cursor(dictionary=True)
+            for cid in requested_ids:
+                cur_at.execute(
+                    "SELECT title, message, status FROM dashboard_alerts WHERE company_id=%s AND status='active' LIMIT 20",
+                    (cid,),
+                )
+                alerts.extend(cur_at.fetchall() or [])
+                cur_at.execute(
+                    "SELECT title, priority, state FROM dashboard_tasks WHERE company_id=%s AND state!='done' LIMIT 20",
+                    (cid,),
+                )
+                tasks_list.extend(cur_at.fetchall() or [])
+            cur_at.close()
+    except Exception:
+        pass
+    finally:
+        if conn_at:
+            conn_at.close()
+
+    # ── Build context window for multi-turn memory ────────────────────────────
+    context_window = get_context_window(conv_id, workspace_id, n=10)
+    carried_entities = extract_carried_entities(context_window)
+    history_prefix = build_history_prompt(context_window)
+
+    # ── Follow-up gating: classify raw question intent FIRST ─────────────────
+    # CRITICAL: detect_intent must run on the raw question alone, never on the
+    # history-enriched string. Prepending history before intent detection causes
+    # prior conversation keywords (e.g. "rủi ro" from Q1) to contaminate routing
+    # for an independent Q2 (e.g. "Doanh thu tháng tới?").
+    _raw_intent = detect_intent(question) if LLM_AVAILABLE else "general"
+    _is_followup = is_followup_question(question, _raw_intent)
+
+    # Only inject history when the question genuinely needs prior context.
+    # Standalone questions (revenue_forecast, industry_risk, risk_customer, …)
+    # must be routed from their own words, not contaminated by history.
+    history_injected = False
+    enriched_question = question
+    if history_prefix and _is_followup:
+        enriched_question = history_prefix + f"Câu hỏi mới: {question}"
+        if carried_entities.get("customer_name"):
+            enriched_question += f"\n[Khách hàng đang được đề cập: {carried_entities['customer_name']}]"
+        history_injected = True
+
+    print(
+        f"[TRACE_COPILOT_MEMORY] conv={conv_id} history_turns={len(context_window)} "
+        f"carried_entities={list(carried_entities.keys())} question={question[:80]!r}",
+        flush=True,
+    )
+    _final_preview = enriched_question[:120] if history_injected else question[:120]
+    print(
+        f"[TRACE_MEMORY_CONTEXT_DECISION]\n"
+        f"  raw_question={question[:80]!r}\n"
+        f"  raw_intent={_raw_intent}\n"
+        f"  is_followup={_is_followup}\n"
+        f"  history_injected={history_injected}\n"
+        f"  final_question_preview={_final_preview!r}",
+        flush=True,
+    )
+
+    # ── Call LLM engine ───────────────────────────────────────────────────────
+    result: dict = {}
+    try:
+        if LLM_AVAILABLE:
+            result = ask_copilot_llm(
+                question=enriched_question,
+                raw_question=question,
+                df=df,
+                latest=latest,
+                role=role,
+                display_year=display_year,
+                alerts=alerts or None,
+                tasks=tasks_list or None,
+                companies=companies_loaded or None,
+            )
+        else:
+            result = {
+                "answer": "LLM service chưa khả dụng. Kiểm tra cấu hình COPILOT_MODE.",
+                "items": [],
+                "has_action": False,
+                "suggested_questions": [],
+                "source": "unavailable",
+            }
+    except Exception as exc:
+        import traceback as _tb2
+        _tb2.print_exc()
+        result = {
+            "answer": f"Đã xảy ra lỗi khi xử lý: {type(exc).__name__}",
+            "items": [],
+            "has_action": False,
+            "suggested_questions": [],
+            "source": f"error:{type(exc).__name__}",
+        }
+
+    # ── Persist messages ──────────────────────────────────────────────────────
+    # Build entities payload from result for carry-forward
+    result_entities = {
+        "intent": result.get("intent"),
+        **carried_entities,
+    }
+    # Try to extract customer from result facts
+    facts = result.get("facts") or {}
+    if facts.get("customer_name"):
+        result_entities["customer_name"] = str(facts["customer_name"])
+    if facts.get("customer_id"):
+        result_entities["customer_id"] = str(facts["customer_id"])
+    if facts.get("industry"):
+        result_entities["industry"] = str(facts["industry"])
+    if facts.get("risk_level"):
+        result_entities["risk_level"] = str(facts["risk_level"])
+
+    # Reconstruct assistant response payload for storage (items, suggested_questions)
+    assistant_payload = {
+        "items": result.get("items", []),
+        "suggested_questions": result.get("suggested_questions", []),
+        "intent": result.get("intent"),
+        "source": result.get("source"),
+        "llm_used": result.get("llm_used"),
+        "has_action": result.get("has_action"),
+        "facts": {k: v for k, v in (facts or {}).items() if k in (
+            "top_risk_customer", "top_risk_score", "top_overdue_bn", "total_outstanding_bn",
+            "customer_name", "customer_id", "industry", "risk_level",
+        )},
+        # workflow_help fields — required for WorkflowHelpCard to re-render after reload
+        "type": result.get("type"),
+        "title": result.get("title"),
+        "description": result.get("description"),
+        "steps": result.get("steps"),
+        "actions": result.get("actions"),
+        "related_questions": result.get("related_questions"),
+    }
+    print(
+        f"[TRACE_WORKFLOW_HELP_PAYLOAD] intent={result.get('intent')} "
+        f"type={result.get('type')} title={result.get('title')!r}",
+        flush=True,
+    )
+
+    add_message(conv_id, "user", question, intent=result.get("intent"), entities_json=result_entities)
+    add_message(
+        conv_id, "assistant", result.get("answer", ""),
+        intent=result.get("intent"),
+        entities_json=assistant_payload,
+        facts_json={k: v for k, v in (facts or {}).items() if not isinstance(v, (list, dict)) or k in ("items",)},
+    )
+
+    # Auto-title conversation on first message
+    if not context_window and conv.get("title") in ("Cuộc hội thoại mới", ""):
+        new_title = auto_title(question)
+        update_conversation_title(conv_id, workspace_id, new_title)
+        result["conversation_title"] = new_title
+
+    result["conversation_id"] = conv_id
+    return jsonify({"ok": True, "data": result})
+
+
+@dashboard_bp.route("/copilot/conversations/<int:conv_id>", methods=["DELETE"])
+def delete_copilot_conversation(conv_id: int):
+    """Delete a conversation and all its messages."""
+    user, err = _require_auth()
+    if err:
+        return err
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": False, "message": "Conversation memory unavailable"}), 503
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    deleted = delete_conversation(conv_id, workspace_id)
+    if not deleted:
+        return jsonify({"ok": False, "message": "Không tìm thấy cuộc hội thoại hoặc không có quyền xóa"}), 404
+    return jsonify({"ok": True, "data": {"deleted_id": conv_id}})
+
+
+@dashboard_bp.route("/copilot/conversations/<int:conv_id>/title", methods=["PATCH"])
+def rename_copilot_conversation(conv_id: int):
+    """Rename a conversation."""
+    user, err = _require_auth()
+    if err:
+        return err
+    if not MEMORY_AVAILABLE:
+        return jsonify({"ok": False, "message": "Conversation memory unavailable"}), 503
+
+    data = request.get_json() or {}
+    title = (data.get("title") or "").strip()
+    if not title:
+        return jsonify({"ok": False, "message": "Tiêu đề không được để trống"}), 400
+
+    workspace_id = str(user.get("company_id") or "").strip()
+    updated = update_conversation_title(conv_id, workspace_id, title)
+    if not updated:
+        return jsonify({"ok": False, "message": "Không tìm thấy cuộc hội thoại hoặc không có quyền"}), 404
+    return jsonify({"ok": True, "data": {"id": conv_id, "title": title}})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -5087,6 +5777,170 @@ def get_risk_explain():
             out["customer"] = _risk_explain_customer(df, cust)
 
     return jsonify({"ok": True, "data": out})
+
+
+try:
+    from services.early_warning_model_service import (
+        get_explainability_for_customer as _ew_explain_customer,
+        is_early_warning_model_available as _ew_model_available,
+    )
+    _EW_EXPLAIN_AVAILABLE = True
+except Exception:
+    _EW_EXPLAIN_AVAILABLE = False
+
+    def _ew_explain_customer(df, customer_id, n_top=5):  # type: ignore[misc]
+        return {"error": "Mô hình chưa sẵn sàng", "customer_id": customer_id}
+
+    def _ew_model_available():  # type: ignore[misc]
+        return False
+
+
+try:
+    from services.collection_recommendation_engine import generate_collection_recommendations as _gen_collection_rec
+    _COLLECTION_REC_AVAILABLE = True
+except Exception:
+    _COLLECTION_REC_AVAILABLE = False
+
+    def _gen_collection_rec(facts: dict) -> dict:  # type: ignore[misc]
+        return {
+            "priority_level": "LOW", "urgency": "Theo dõi định kỳ",
+            "recommended_actions": [], "escalation_needed": False,
+            "freeze_credit_recommended": False, "followup_window_hours": 168,
+            "rationale": "Engine chưa sẵn sàng",
+        }
+
+
+@dashboard_bp.route("/early-warning/explain", methods=["GET"])
+def get_early_warning_explain():
+    """
+    GET /api/dashboard/early-warning/explain?customer_id=<id>
+
+    Returns SHAP/importance explainability for a specific customer's 30-day
+    overdue risk prediction.
+
+    [TRACE_EARLY_WARNING_EXPLAIN_API] emitted on every call.
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+
+    customer_id = (request.args.get("customer_id") or "").strip()
+    if not customer_id:
+        return jsonify({"ok": False, "message": "customer_id param required"}), 400
+
+    print(
+        f"[TRACE_EARLY_WARNING_EXPLAIN_API] user={user.get('username')} "
+        f"customer_id={customer_id}",
+        flush=True,
+    )
+
+    if not _EW_EXPLAIN_AVAILABLE or not _ew_model_available():
+        return jsonify({
+            "ok": False,
+            "message": "Mô hình cảnh báo sớm chưa sẵn sàng.",
+        }), 503
+
+    df = load_dashboard_csv(user["company_id"], user.get("role"))
+    if df.empty:
+        return jsonify({"ok": False, "message": "Chưa có dữ liệu mart"}), 404
+
+    try:
+        n_top = min(int(request.args.get("n_top") or 5), 10)
+    except (TypeError, ValueError):
+        n_top = 5
+
+    result = _ew_explain_customer(df, customer_id, n_top=n_top)
+
+    if "error" in result:
+        return jsonify({"ok": False, "message": result["error"]}), 404
+
+    return jsonify({"ok": True, "data": result})
+
+
+@dashboard_bp.route("/collection-recommendation", methods=["GET"])
+def get_collection_recommendation():
+    """
+    GET /api/dashboard/collection-recommendation?customer_id=<id>
+
+    Returns deterministic collection action recommendation for a specific customer.
+    Shared engine — same result as embedded in early-warning/explain and copilot.
+
+    [TRACE_COLLECTION_RECOMMENDATION] emitted by the engine.
+    [TRACE_COLLECTION_PRIORITY] emitted when priority >= HIGH.
+    """
+    user, err = _require_auth()
+    if err:
+        return err
+
+    customer_id = (request.args.get("customer_id") or "").strip()
+    if not customer_id:
+        return jsonify({"ok": False, "message": "customer_id param required"}), 400
+
+    df = load_dashboard_csv(user["company_id"], user.get("role"))
+    if df.empty:
+        return jsonify({"ok": False, "message": "Chưa có dữ liệu mart"}), 404
+
+    latest = get_latest_per_customer(df)
+    if latest.empty or "customer_id" not in latest.columns:
+        return jsonify({"ok": False, "message": "Không tìm thấy dữ liệu khách hàng"}), 404
+
+    row_df = latest[latest["customer_id"].astype(str).str.strip() == customer_id]
+    if row_df.empty:
+        return jsonify({"ok": False, "message": "Không tìm thấy khách hàng"}), 404
+
+    row = row_df.iloc[0]
+
+    # Build customer facts from mart row
+    risk_col = "display_risk_score_100" if "display_risk_score_100" in latest.columns else "risk_score_100"
+    display_score = int(float(row.get(risk_col, 0) or 0))
+    overdue_days = 0
+    for _col in ("aging_days_since_last_payment", "avg_delay_days"):
+        if _col in latest.columns:
+            try:
+                v = float(row.get(_col) or 0)
+                if 0 < v < 9999:
+                    overdue_days = int(v)
+                    break
+            except (TypeError, ValueError):
+                pass
+
+    outstanding = float(row.get("cumulative_outstanding", 0) or row.get("outstanding", 0) or 0)
+    cname = str(row.get("customer_name", customer_id) or customer_id)
+    overdue_status = "estimated" if overdue_days > 0 else "known_zero"
+
+    customer_type = "enterprise"
+    try:
+        from services.risk_score_calibration import _classify_customer_type as _cr_ctype_api
+        customer_type = _cr_ctype_api(cname)
+    except Exception:
+        pass
+
+    payment_deterioration = False
+    if "payment_ratio_3m_avg" in latest.columns:
+        try:
+            pr = float(row.get("payment_ratio_3m_avg") or 0)
+            payment_deterioration = pr < 0.4
+        except (TypeError, ValueError):
+            pass
+
+    facts = {
+        "display_score": display_score,
+        "overdue_days": overdue_days,
+        "overdue_amount": outstanding if overdue_days > 0 else 0.0,
+        "outstanding": outstanding,
+        "customer_type": customer_type,
+        "overdue_status": overdue_status,
+        "trend_severity": "high" if display_score >= 85 else ("medium" if display_score >= 70 else "low"),
+        "payment_deterioration": payment_deterioration,
+    }
+
+    rec = _gen_collection_rec(facts)
+    rec["customer_id"] = customer_id
+    rec["customer_name"] = cname
+    rec["display_score"] = display_score
+    rec["overdue_days"] = overdue_days
+
+    return jsonify({"ok": True, "data": rec})
 
 
 _SIMULATION_PRESETS: dict[str, dict] = {

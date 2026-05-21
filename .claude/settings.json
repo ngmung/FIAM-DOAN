@@ -17,7 +17,17 @@
       "Bash(netstat -ano)",
       "Bash(findstr \":5000 :5173 :3306\")",
       "Bash(mysql -u root -pRoot@12345 fiam_db -e \"SELECT username, role, status FROM users ORDER BY role;\")",
-      "Bash(node -e \"const l = require\\('lucide-react'\\); console.log\\('UserCircle2:', !!l.UserCircle2, 'CalendarPlus:', !!l.CalendarPlus, 'ShieldAlert:', !!l.ShieldAlert, 'UserCheck:', !!l.UserCheck\\)\")"
+      "Bash(node -e \"const l = require\\('lucide-react'\\); console.log\\('UserCircle2:', !!l.UserCircle2, 'CalendarPlus:', !!l.CalendarPlus, 'ShieldAlert:', !!l.ShieldAlert, 'UserCheck:', !!l.UserCheck\\)\")",
+      "Bash(python -m pytest tests/test_copilot_no_data_guard.py tests/test_copilot_industry_missing_field.py -x -q)",
+      "Bash(python -m pytest tests/test_copilot_keyerror_recovery.py tests/test_copilot_memory.py -q)",
+      "Bash(python -m pytest tests/test_copilot_semantic_split_regression.py -v --tb=short)",
+      "Bash(python -m pytest tests/test_copilot_no_data_guard.py tests/test_copilot_formatter.py tests/test_copilot_industry_missing_field.py tests/test_copilot_keyerror_recovery.py -v --tb=short)",
+      "Bash(python -m pytest tests/test_copilot_no_data_guard.py tests/test_copilot_formatter.py tests/test_copilot_industry_missing_field.py tests/test_copilot_keyerror_recovery.py tests/test_copilot_semantic_split_regression.py -v --tb=short)",
+      "Bash(python -m pytest tests/test_copilot_memory.py -v)",
+      "Bash(python -m pytest tests/test_copilot_memory.py -v --no-cov)",
+      "Bash(python -m pytest tests/test_workflow_help.py -v)",
+      "Bash(python -m pytest tests/test_workflow_help.py -v --no-cov)",
+      "Bash(python -m pytest tests/test_copilot_formatter.py tests/test_copilot_no_data_guard.py tests/test_copilot_semantic_split_regression.py tests/test_copilot_keyerror_recovery.py -v --no-cov)"
     ]
   }
 }

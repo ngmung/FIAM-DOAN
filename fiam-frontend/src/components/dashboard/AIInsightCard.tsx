@@ -86,12 +86,12 @@ function buildInsights(
   }
 
   // 2. Top #1 customer detail (name + score + debt)
-  if (topRisk && topRisk[0] && topRisk[0].total_debt > 0) {
+  if (topRisk && topRisk[0] && !topRisk[0].data_quality_warning && topRisk[0].total_debt > 0) {
     const top1 = topRisk[0]
     rows.push({
       id: "top-customer",
       severity: top1.risk_score >= 80 ? "high" : "medium",
-      text: `${top1.name} — điểm rủi ro ${top1.risk_score}/100, công nợ ${fmtB(top1.total_debt)}`,
+      text: `${top1.name} — điểm rủi ro ${top1.risk_score}/100, dư nợ khách hàng ${fmtB(top1.total_debt)}`,
     })
   }
 
@@ -107,20 +107,20 @@ function buildInsights(
       rows.push({
         id: "forecast-trend",
         severity: "medium",
-        text: `Dự báo doanh thu 30 ngày giảm ${Math.abs(forecast.delta_pct).toFixed(1)}% ${period}`,
+        text: `Ước tính doanh thu tháng tới giảm ${Math.abs(forecast.delta_pct).toFixed(1)}% ${period}`,
       })
     } else {
       rows.push({
         id: "forecast-trend",
         severity: "low",
-        text: `Dự báo doanh thu 30 ngày tăng ${forecast.delta_pct.toFixed(1)}% ${period}`,
+        text: `Ước tính doanh thu tháng tới tăng ${forecast.delta_pct.toFixed(1)}% ${period}`,
       })
     }
   } else if (forecast?.total_billion != null) {
     rows.push({
       id: "forecast-trend",
       severity: "low",
-      text: `Dự báo dòng tiền 30 ngày: ~${forecast.total_billion.toFixed(2)} tỷ (dữ liệu năm 2025)`,
+      text: `Ước tính doanh thu tháng tới: ~${forecast.total_billion.toFixed(2)} tỷ (dữ liệu lịch sử)`,
     })
   }
 

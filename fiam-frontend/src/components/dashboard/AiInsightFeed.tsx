@@ -49,7 +49,7 @@ export default function AiInsightFeed({ compact = false }: Props) {
     useMemo(() => {
       const high = top?.filter((c) => c.risk_score >= 80).length ?? 0
       const totalRiskDebt =
-        top?.slice(0, 5).reduce((s, c) => s + (c.total_debt ?? 0), 0) ?? 0
+        top?.slice(0, 5).reduce((s, c) => s + (c.data_quality_warning ? 0 : (c.total_debt ?? 0)), 0) ?? 0
       const topCustomer = top?.[0]
 
       const title =
@@ -118,7 +118,7 @@ export default function AiInsightFeed({ compact = false }: Props) {
             )}
             {forecast?.total_billion != null && (
               <span className="text-[11px] font-bold text-emerald-300 tabular-nums whitespace-nowrap">
-                {forecast.total_billion.toFixed(1)} tỷ dự báo
+                {forecast.total_billion.toFixed(1)} tỷ ước tính
               </span>
             )}
           </div>
@@ -214,7 +214,7 @@ export default function AiInsightFeed({ compact = false }: Props) {
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/8 px-3.5 py-1.5 text-sm font-semibold text-white/90 transition-colors hover:bg-white/15"
             >
               <Activity className="h-3.5 w-3.5" />
-              Dự báo doanh thu
+              Dự phóng doanh thu
             </Link>
           </div>
         </div>
@@ -242,7 +242,11 @@ export default function AiInsightFeed({ compact = false }: Props) {
                 <div className="min-w-0 flex-1">
                   <p className="text-[11px] font-semibold text-white truncate">{c.name}</p>
                   <p className="text-[10px] text-slate-400 tabular-nums">
-                    Rủi ro {c.risk_score}/100 · {fmtB(c.total_debt)}
+                    Rủi ro {c.risk_score}/100
+                    {c.data_quality_warning
+                      ? <span className="text-amber-400"> · Số liệu cần kiểm tra</span>
+                      : ` · ${fmtB(c.total_debt)}`
+                    }
                   </p>
                 </div>
                 <span
