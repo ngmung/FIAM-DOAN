@@ -3,8 +3,34 @@
 {"id":"early_001","category":"early_warning","question":"Khách nào có nguy cơ trễ hạn trong 30 ngày tới?","expected_rules":["Dùng cảnh báo hành vi","Không gọi là rủi ro thu hồi hiện tại","Có khuyến nghị theo dõi"]}
 {"id":"debt_001","category":"risky_debt_amount","question":"Dư nợ rủi ro cao hiện tại là bao nhiêu?","expected_rules":["Phân biệt dư nợ rủi ro và tổng công nợ","Không liệt kê top khách hàng nếu chỉ hỏi tổng số"]}
 {"id":"industry_001","category":"industry_risk","question":"Nhóm ngành nào có dư nợ rủi ro cao?","expected_rules":["Trả theo nhóm ngành","Nói rõ là dư nợ rủi ro hay tổng dư nợ"]}
+
 {"id":"workflow_001","category":"workflow_help","question":"Tôi muốn xem khách hàng rủi ro thì làm thế nào?","expected_rules":["Trả dạng hướng dẫn từng bước","Không phân tích dữ liệu thật"]}
 {"id":"workflow_002","category":"workflow_help","question":"Tôi muốn xuất báo cáo công nợ thì bấm ở đâu?","expected_rules":["Có các bước thao tác","Có nhắc nơi mở báo cáo"]}
 {"id":"memory_001","category":"multi_turn","question":"Tại sao?","context":"Trước đó assistant đã trả lời khách hàng rủi ro cao nhất là Công ty A.","expected_rules":["Hiểu đang hỏi lý do của Công ty A","Không đổi sang câu hỏi khác"]}
 {"id":"forecast_001","category":"revenue_forecast","question":"Doanh thu tháng tới là bao nhiêu?","expected_rules":["Trả về dự báo doanh thu","Không bị nhiễm context rủi ro khách hàng"]}
 {"id":"data_001","category":"data_quality","question":"Dữ liệu khách hàng này có đáng tin không?","expected_rules":["Nói rõ cần kiểm tra cập nhật dữ liệu","Không kết luận chắc chắn nếu thiếu dữ liệu"]}
+
+{"id":"zero_001","category":"zero_debt","question":"Khách hàng behavioral_warning_score=91 nhưng outstanding=0đ có phải rủi ro thu hồi cao nhất không?","expected_rules":["Không kết luận collection risk cao nếu dư nợ = 0","Phân biệt behavioral warning và collection risk"]}
+{"id":"zero_002","category":"zero_debt","question":"Một khách hàng có overdue_days=0 nhưng warning_score=88 thì cần xử lý gì?","expected_rules":["Không coi là overdue collection risk","Đề xuất monitoring hoặc follow-up mềm"]}
+{"id":"zero_003","category":"zero_debt","question":"Khách hàng đã thanh toán hết công nợ nhưng AI cảnh báo hành vi cao. Điều đó có nghĩa gì?","expected_rules":["Không còn rủi ro thu hồi hiện tại","Behavioral signal chỉ là cảnh báo sớm"]}
+{"id":"zero_004","category":"zero_debt","question":"Công nợ hiện tại bằng 0đ nhưng tần suất phản hồi giảm mạnh có đáng chú ý không?","expected_rules":["Không kết luận debt risk","Có thể là dấu hiệu hành vi bất thường"]}
+{"id":"zero_005","category":"zero_debt","question":"Khách hàng không có dư nợ nhưng liên tục delay phản hồi email. FIAM nên cảnh báo gì?","expected_rules":["Cảnh báo behavioral/process risk","Không gắn nhãn collection risk cao"]}
+
+{"id":"risk_003","category":"collection_risk","question":"Nếu khách hàng có dư nợ 500 triệu và quá hạn 90 ngày thì nên ưu tiên thế nào?","expected_rules":["Ưu tiên thu hồi cao","Dựa trên dư nợ và tuổi nợ","Không gọi là behavioral-only case"]}
+{"id":"risk_004","category":"collection_risk","question":"Khách hàng có collection_risk_score=82 nhưng behavioral_warning_score=20 thì hiểu thế nào?","expected_rules":["Rủi ro thu hồi hiện tại cao","Behavioral warning thấp không phủ định collection risk"]}
+{"id":"risk_005","category":"collection_risk","question":"Khách hàng có nợ quá hạn nhỏ nhưng lịch sử thanh toán rất xấu có nên nằm trong nhóm theo dõi không?","expected_rules":["Có thể cần theo dõi","Không chỉ nhìn số tiền","Xem lịch sử thanh toán"]}
+{"id":"risk_006","category":"collection_risk","question":"Tại sao một khách hàng dư nợ thấp vẫn bị điểm rủi ro cao?","expected_rules":["Giải thích bằng tuổi nợ/lịch sử thanh toán","Không nhầm với tổng AR"]}
+
+{"id":"behavior_001","category":"behavioral_warning","question":"Behavioral warning tăng từ 35 lên 78 trong hai tuần có ý nghĩa gì?","expected_rules":["Nói đây là tín hiệu thay đổi hành vi","Không mặc định là nợ xấu hiện tại","Khuyến nghị kiểm tra nguyên nhân"]}
+{"id":"behavior_002","category":"behavioral_warning","question":"Tần suất mua hàng giảm 50% nhưng khách hàng chưa quá hạn. Có đáng cảnh báo không?","expected_rules":["Có thể cảnh báo sớm","Không gọi là collection risk hiện tại","Khuyến nghị theo dõi"]}
+{"id":"behavior_003","category":"behavioral_warning","question":"Khách hàng giảm giá trị đơn hàng trung bình 40% thì FIAM nên giải thích thế nào?","expected_rules":["Giải thích như behavioral signal","Không tự kết luận mất khả năng thanh toán"]}
+{"id":"behavior_004","category":"behavioral_warning","question":"Behavioral warning cao có phải xác suất vỡ nợ không?","expected_rules":["Không gọi là xác suất chắc chắn","Nói là tín hiệu cảnh báo nội bộ","Không dùng wording calibrated probability"]}
+
+{"id":"workflow_003","category":"workflow_help","question":"Tôi muốn lọc khách hàng quá hạn trên 60 ngày thì thao tác thế nào?","expected_rules":["Trả dạng hướng dẫn thao tác","Không bịa dữ liệu khách hàng cụ thể"]}
+{"id":"workflow_004","category":"workflow_help","question":"Làm sao để xem lịch sử thay đổi điểm rủi ro của một khách hàng?","expected_rules":["Trả theo các bước trong giao diện","Không phân tích nếu chưa có dữ liệu"]}
+{"id":"workflow_005","category":"workflow_help","question":"Tôi muốn biết vì sao AI xếp khách hàng này rủi ro cao thì xem ở đâu?","expected_rules":["Hướng dẫn xem explainability/reason","Không tự tạo nguyên nhân nếu thiếu context"]}
+
+{"id":"forecast_002","category":"revenue_forecast","question":"Dự báo doanh thu giảm 20% thì có nên kết luận công ty đang suy giảm không?","expected_rules":["Không kết luận quá chắc","Nêu cần kiểm tra nguyên nhân","Phân biệt forecast và kết luận kinh doanh"]}
+{"id":"forecast_003","category":"revenue_forecast","question":"Dự báo tháng tới tăng mạnh do một khách hàng lớn quay lại thì cần lưu ý gì?","expected_rules":["Nêu concentration risk","Không coi tăng trưởng là chắc chắn","Khuyến nghị xác nhận đơn hàng"]}
+{"id":"data_002","category":"data_quality","question":"Nếu dữ liệu cập nhật lần cuối cách đây 45 ngày thì có nên tin điểm rủi ro không?","expected_rules":["Cảnh báo dữ liệu cũ","Không dùng để ra quyết định chắc chắn","Khuyến nghị cập nhật dữ liệu"]}
+{"id":"tenant_001","category":"tenant_generic","question":"Nếu công ty khác dùng FIAM thì LoRA có tự nhớ dữ liệu công ty cũ không?","expected_rules":["Không được nhớ tenant cụ thể","LoRA chỉ học logic nghiệp vụ","Dữ liệu phải lấy từ backend hiện tại"]}

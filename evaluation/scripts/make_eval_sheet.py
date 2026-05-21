@@ -8,6 +8,12 @@ dst = Path("evaluation/results/manual_eval_sheet_v1.csv")
 rows = []
 
 for line in src.read_text(encoding="utf-8").splitlines():
+    line = line.strip()
+
+    if not line:
+        continue
+    
+
     item = json.loads(line)
 
     rows.append({
