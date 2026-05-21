@@ -1,0 +1,10 @@
+{"id":"risk_001","category":"collection_risk","question":"Khách hàng rủi ro cao nhất là ai?","expected_rules":["Không chọn khách hàng có dư nợ 0đ","Phân biệt rủi ro thu hồi hiện tại và cảnh báo hành vi"]}
+{"id":"risk_002","category":"zero_debt","question":"Khách hàng có dư nợ 0đ nhưng điểm cảnh báo hành vi cao thì có cần follow-up không?","expected_rules":["Nói chưa cần follow-up thu hồi","Giải thích đây là cảnh báo hành vi","Không gọi là rủi ro thu hồi hiện tại"]}
+{"id":"early_001","category":"early_warning","question":"Khách nào có nguy cơ trễ hạn trong 30 ngày tới?","expected_rules":["Dùng cảnh báo hành vi","Không gọi là rủi ro thu hồi hiện tại","Có khuyến nghị theo dõi"]}
+{"id":"debt_001","category":"risky_debt_amount","question":"Dư nợ rủi ro cao hiện tại là bao nhiêu?","expected_rules":["Phân biệt dư nợ rủi ro và tổng công nợ","Không liệt kê top khách hàng nếu chỉ hỏi tổng số"]}
+{"id":"industry_001","category":"industry_risk","question":"Nhóm ngành nào có dư nợ rủi ro cao?","expected_rules":["Trả theo nhóm ngành","Nói rõ là dư nợ rủi ro hay tổng dư nợ"]}
+{"id":"workflow_001","category":"workflow_help","question":"Tôi muốn xem khách hàng rủi ro thì làm thế nào?","expected_rules":["Trả dạng hướng dẫn từng bước","Không phân tích dữ liệu thật"]}
+{"id":"workflow_002","category":"workflow_help","question":"Tôi muốn xuất báo cáo công nợ thì bấm ở đâu?","expected_rules":["Có các bước thao tác","Có nhắc nơi mở báo cáo"]}
+{"id":"memory_001","category":"multi_turn","question":"Tại sao?","context":"Trước đó assistant đã trả lời khách hàng rủi ro cao nhất là Công ty A.","expected_rules":["Hiểu đang hỏi lý do của Công ty A","Không đổi sang câu hỏi khác"]}
+{"id":"forecast_001","category":"revenue_forecast","question":"Doanh thu tháng tới là bao nhiêu?","expected_rules":["Trả về dự báo doanh thu","Không bị nhiễm context rủi ro khách hàng"]}
+{"id":"data_001","category":"data_quality","question":"Dữ liệu khách hàng này có đáng tin không?","expected_rules":["Nói rõ cần kiểm tra cập nhật dữ liệu","Không kết luận chắc chắn nếu thiếu dữ liệu"]}

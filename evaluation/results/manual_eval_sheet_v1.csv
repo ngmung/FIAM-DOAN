@@ -1,0 +1,11 @@
+﻿id,category,question,context,expected_rules,base_answer,lora_answer,base_score_1_5,lora_score_1_5,winner,notes
+risk_001,collection_risk,Khách hàng rủi ro cao nhất là ai?,,Không chọn khách hàng có dư nợ 0đ | Phân biệt rủi ro thu hồi hiện tại và cảnh báo hành vi,,,,,,
+risk_002,zero_debt,Khách hàng có dư nợ 0đ nhưng điểm cảnh báo hành vi cao thì có cần follow-up không?,,Nói chưa cần follow-up thu hồi | Giải thích đây là cảnh báo hành vi | Không gọi là rủi ro thu hồi hiện tại,,,,,,
+early_001,early_warning,Khách nào có nguy cơ trễ hạn trong 30 ngày tới?,,Dùng cảnh báo hành vi | Không gọi là rủi ro thu hồi hiện tại | Có khuyến nghị theo dõi,,,,,,
+debt_001,risky_debt_amount,Dư nợ rủi ro cao hiện tại là bao nhiêu?,,Phân biệt dư nợ rủi ro và tổng công nợ | Không liệt kê top khách hàng nếu chỉ hỏi tổng số,,,,,,
+industry_001,industry_risk,Nhóm ngành nào có dư nợ rủi ro cao?,,Trả theo nhóm ngành | Nói rõ là dư nợ rủi ro hay tổng dư nợ,,,,,,
+workflow_001,workflow_help,Tôi muốn xem khách hàng rủi ro thì làm thế nào?,,Trả dạng hướng dẫn từng bước | Không phân tích dữ liệu thật,,,,,,
+workflow_002,workflow_help,Tôi muốn xuất báo cáo công nợ thì bấm ở đâu?,,Có các bước thao tác | Có nhắc nơi mở báo cáo,,,,,,
+memory_001,multi_turn,Tại sao?,Trước đó assistant đã trả lời khách hàng rủi ro cao nhất là Công ty A.,Hiểu đang hỏi lý do của Công ty A | Không đổi sang câu hỏi khác,,,,,,
+forecast_001,revenue_forecast,Doanh thu tháng tới là bao nhiêu?,,Trả về dự báo doanh thu | Không bị nhiễm context rủi ro khách hàng,,,,,,
+data_001,data_quality,Dữ liệu khách hàng này có đáng tin không?,,Nói rõ cần kiểm tra cập nhật dữ liệu | Không kết luận chắc chắn nếu thiếu dữ liệu,,,,,,
