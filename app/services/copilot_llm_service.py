@@ -5895,17 +5895,44 @@ def ask_copilot_llm(
     llm_ok = False
     llm_r: dict = {}
     try:
-        if COPILOT_MODE == "ollama":
-            llm_r = _ask_ollama(question, ctx, role, intent=intent)
-        elif COPILOT_MODE == "openai":
-            llm_r = _ask_openai(question, ctx, role, system_prompt_override=sys_override)
-        elif COPILOT_MODE == "claude":
-            llm_r = _ask_claude(question, ctx, role, system_prompt_override=sys_override)
-        elif COPILOT_MODE == "local":
-            llm_r = _ask_local(question, ctx, role)
+        # -- 5a. Runtime LoRA switch - reads env at call time, never at import
+        _fiam_enabled = os.getenv("FIAM_LORA_ENABLED", "false").lower() == "true"
+        if _fiam_enabled:
+            try:
+                from services.fiam_lora_service import get_fiam_lora_service as _get_lora
+                _lora_svc = _get_lora()
+                if _lora_svc.is_available():
+                    _raw = _lora_svc.ask(question, context=ctx)
+                    llm_r = _parse_llm_response(_raw)
+                    llm_ok = True
+                    print("[TRACE_LORA_SWITCH] enabled=true source=lora fallback=false", flush=True)
+                else:
+                    print("[TRACE_LORA_SWITCH] enabled=true source=base fallback=true", flush=True)
+            except Exception as _lora_exc:
+                logger.warning(
+                    "[copilot] FIAM LoRA failed (%s: %s) -> base LLM fallback",
+                    type(_lora_exc).__name__, _lora_exc,
+                )
+                print(
+                    f"[TRACE_LORA_SWITCH] enabled=true source=base fallback=true"
+                    f" error={type(_lora_exc).__name__}",
+                    flush=True,
+                )
         else:
-            raise ValueError(f"COPILOT_MODE không hợp lệ: '{COPILOT_MODE}'")
-        llm_ok = True
+            print("[TRACE_LORA_SWITCH] enabled=false source=base fallback=false", flush=True)
+        # -- 5b. Base LLM backends (LoRA disabled or fell back)
+        if not llm_ok:
+            if COPILOT_MODE == "ollama":
+                llm_r = _ask_ollama(question, ctx, role, intent=intent)
+            elif COPILOT_MODE == "openai":
+                llm_r = _ask_openai(question, ctx, role, system_prompt_override=sys_override)
+            elif COPILOT_MODE == "claude":
+                llm_r = _ask_claude(question, ctx, role, system_prompt_override=sys_override)
+            elif COPILOT_MODE == "local":
+                llm_r = _ask_local(question, ctx, role)
+            else:
+                raise ValueError(f"COPILOT_MODE không hợp lệ: '{COPILOT_MODE}'")
+            llm_ok = True
     except Exception as exc:
         logger.error("[copilot] LLM failed (%s: %s) → engine fallback", type(exc).__name__, exc)
 
