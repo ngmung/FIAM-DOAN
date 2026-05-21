@@ -649,3 +649,131 @@ class TestNoPeriodComparisonWithoutBaseline:
                 f"revenue_forecast single-row: fabricated comparison "
                 f"'{match.group()}':\n{answer[:400]}"
             )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Case 6 — Explanation intent routing
+#
+# Root fix: "Giải thích ngắn gọn collection_risk_score khác behavioral_warning_score"
+# was mis-routed to risk_customer because the string contains "risk".
+# Added _EXPLANATION_KW check before _RISK_CUSTOMER_KW in detect_intent().
+# ─────────────────────────────────────────────────────────────────────────────
+
+_EXPLANATION_QUESTION = (
+    "Giải thích ngắn gọn collection_risk_score khác behavioral_warning_score như thế nào?"
+)
+
+_EXPLANATION_TRIGGER_QUESTIONS = [
+    "Giải thích ngắn gọn collection_risk_score khác behavioral_warning_score như thế nào?",
+    "behavioral_warning_score là gì?",
+    "phân biệt collection_risk_score và behavioral_warning_score",
+    "so sánh collection_risk_score với behavioral_warning_score",
+    "difference between collection_risk_score and behavioral_warning_score",
+]
+
+
+class TestExplanationIntentRouting:
+    """
+    Regression: conceptual questions with "giải thích", "là gì", "phân biệt",
+    "so sánh", etc. must route to 'explanation' intent, not risk_customer.
+    """
+
+    @pytest.mark.parametrize("question", _EXPLANATION_TRIGGER_QUESTIONS)
+    def test_detect_intent_routes_to_explanation(self, question):
+        mod = _import_copilot()
+        intent = mod.detect_intent(question)
+        assert intent == "explanation", (
+            f"detect_intent must return 'explanation' for {question!r}, got {intent!r}"
+        )
+
+    def test_explanation_answer_mentions_collection_risk(self):
+        """Answer must mention collection risk concept."""
+        mod = _import_copilot()
+        facts = mod._engine_compute_facts(
+            intent="explanation",
+            df=pd.DataFrame(),
+            latest=pd.DataFrame(),
+            alerts=[],
+            tasks=[],
+            display_year=2025,
+            question=_EXPLANATION_QUESTION,
+        )
+        result = mod._engine_build_answer("explanation", facts, 2025, "manager")
+        answer = result.get("answer", "").lower()
+        assert "collection_risk_score" in answer or "collection risk" in answer, (
+            f"Explanation must mention collection risk:\n{answer[:400]}"
+        )
+
+    def test_explanation_answer_mentions_behavioral_warning(self):
+        """Answer must mention behavioral warning concept."""
+        mod = _import_copilot()
+        facts = mod._engine_compute_facts(
+            intent="explanation",
+            df=pd.DataFrame(),
+            latest=pd.DataFrame(),
+            alerts=[],
+            tasks=[],
+            display_year=2025,
+            question=_EXPLANATION_QUESTION,
+        )
+        result = mod._engine_build_answer("explanation", facts, 2025, "manager")
+        answer = result.get("answer", "").lower()
+        assert "behavioral_warning_score" in answer or "behavioral warning" in answer, (
+            f"Explanation must mention behavioral warning:\n{answer[:400]}"
+        )
+
+    def test_explanation_answer_no_customer_list(self):
+        """Explanation answer must NOT return a customer risk list."""
+        mod = _import_copilot()
+        facts = mod._engine_compute_facts(
+            intent="explanation",
+            df=pd.DataFrame(),
+            latest=pd.DataFrame(),
+            alerts=[],
+            tasks=[],
+            display_year=2025,
+            question=_EXPLANATION_QUESTION,
+        )
+        result = mod._engine_build_answer("explanation", facts, 2025, "manager")
+        answer = result.get("answer", "")
+        assert "Danh sách theo ưu tiên" not in answer, (
+            f"Explanation must not return a customer list:\n{answer[:400]}"
+        )
+        assert "khách hàng rủi ro nhất" not in answer.lower(), (
+            f"Explanation must not return 'khách hàng rủi ro nhất':\n{answer[:400]}"
+        )
+
+    def test_explanation_source_is_engine_explanation(self):
+        """Engine must return source='engine:explanation' for explanation intent."""
+        mod = _import_copilot()
+        facts = mod._engine_compute_facts(
+            intent="explanation",
+            df=pd.DataFrame(),
+            latest=pd.DataFrame(),
+            alerts=[],
+            tasks=[],
+            display_year=2025,
+            question=_EXPLANATION_QUESTION,
+        )
+        result = mod._engine_build_answer("explanation", facts, 2025, "manager")
+        assert result.get("source") == "engine:explanation", (
+            f"Expected source='engine:explanation', got {result.get('source')!r}"
+        )
+
+    def test_explanation_trace_emitted(self, capsys):
+        """[TRACE_EXPLANATION] must appear in stdout for explanation intent."""
+        mod = _import_copilot()
+        facts = mod._engine_compute_facts(
+            intent="explanation",
+            df=pd.DataFrame(),
+            latest=pd.DataFrame(),
+            alerts=[],
+            tasks=[],
+            display_year=2025,
+            question=_EXPLANATION_QUESTION,
+        )
+        mod._engine_build_answer("explanation", facts, 2025, "manager")
+        captured = capsys.readouterr()
+        assert "[TRACE_EXPLANATION]" in captured.out, (
+            "Explanation intent must emit [TRACE_EXPLANATION] trace"
+        )

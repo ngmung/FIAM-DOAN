@@ -2079,6 +2079,20 @@ _EARLY_WARNING_KW = frozenset({
 })
 
 
+# explanation — user asking WHAT a metric means or HOW two metrics differ.
+# Must be checked BEFORE risk_customer: "giải thích collection_risk_score khác behavioral_warning_score"
+# contains "risk" which is in _RISK_CUSTOMER_KW but the intent is a definition/comparison.
+_EXPLANATION_KW = frozenset({
+    "giải thích",
+    "khác nhau",
+    "phân biệt",
+    "là gì",
+    "so sánh",
+    "difference between",
+    "what is",
+    "khác gì",
+})
+
 # workflow_help — user asking HOW to use the system / navigate features
 # Detection has two paths:
 #   A. Generic onboarding: matches _GENERIC_WORKFLOW_HELP_KW alone (no topic needed)
@@ -2300,6 +2314,14 @@ def detect_intent(question: str) -> str:
     #      Check BEFORE risk_customer so "nhóm khách hàng nào cần hạn chế bán chịu" goes here.
     if any(k in q for k in _CREDIT_POLICY_KW):
         return "credit_policy"
+
+    # 4.6. Explanation / definition — user asking WHAT a metric means or HOW two metrics differ.
+    #      Placed AFTER industry_risk and credit_policy (both checked above) so domain questions
+    #      like "Nhóm ngành rủi ro cao nhất là gì?" still route to their specific intents.
+    #      MUST come before risk_customer: "giải thích collection_risk_score khác behavioral_warning_score"
+    #      contains "risk" (_RISK_CUSTOMER_KW) but the intent is a conceptual explanation.
+    if any(k in q for k in _EXPLANATION_KW):
+        return "explanation"
 
     # 4b. Highest collection-priority customer — riskiest receivable, NOT raw score.
     #     "Khách hàng nào nợ rủi ro cao nhất?" asks who needs collection action most
@@ -3745,6 +3767,10 @@ def _engine_compute_facts(
                     ),
                 })
         return {"expected_loss": exp, "contributors": contribs}
+    # explanation — no data needed; store question for answer generation
+    if intent == "explanation":
+        return {"question": question}
+
     # workflow_help — no data needed; pass question so _build_workflow_help_answer can pick topic
     if intent == "workflow_help":
         return {"question": question}
@@ -5669,6 +5695,35 @@ def _engine_build_answer(intent: str, facts: dict, display_year: int, role: str)
         print("[TRACE_EARLY_WARNING_30D] building answer", flush=True)
         logger.info("[TRACE_EARLY_WARNING_30D] building answer")
         return _format_early_warning_answer(facts)
+
+    # ── explanation — metric definition / comparison, no data required ─────────
+    if intent == "explanation":
+        print("[TRACE_EXPLANATION] building answer", flush=True)
+        q_lower = facts.get("question", "").lower()
+        if "collection_risk_score" in q_lower and "behavioral_warning_score" in q_lower:
+            answer = (
+                "collection_risk_score đo rủi ro thu hồi công nợ hiện tại: "
+                "tính dựa trên dư nợ (outstanding), số ngày quá hạn, và lịch sử thanh toán. "
+                "Khách hàng có outstanding = 0đ sẽ có collection_risk_score thấp (≤25) "
+                "dù behavioral_warning_score có thể cao.\n\n"
+                "behavioral_warning_score là tín hiệu cảnh báo hành vi sớm (early-warning): "
+                "phản ánh thay đổi xu hướng thanh toán, không đồng nghĩa với rủi ro thu hồi hiện tại. "
+                "Điểm này có thể cao ngay cả khi outstanding = 0đ.\n\n"
+                "Lưu ý: behavioral_warning_score cao ≠ collection_risk_score cao. "
+                "Không kết luận collection risk cao nếu outstanding = 0đ."
+            )
+        else:
+            answer = (
+                "Vui lòng hỏi cụ thể về chỉ số hoặc khái niệm bạn muốn tìm hiểu, "
+                "ví dụ: 'collection_risk_score là gì?' hoặc 'giải thích behavioral_warning_score'."
+            )
+        return {
+            "answer": answer,
+            "items": [],
+            "has_action": False,
+            "suggested_questions": _default_suggested(role),
+            "source": "engine:explanation",
+        }
 
     # ── workflow_help — structured guide card, no data required ───────────────
     if intent == "workflow_help":
