@@ -1,5 +1,5 @@
 # Calibration Report — Early Warning 30d
-Generated: 2026-05-21 18:02
+Generated: 2026-05-22 01:01
 
 ## Summary
 
