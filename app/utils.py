@@ -1,5 +1,5 @@
+"""Legacy Streamlit data helpers — not imported by Flask API runtime."""
 import pandas as pd
-import streamlit as st
 from company_paths import get_company_path
 
 
@@ -12,6 +12,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK_PATH = PROJECT_ROOT / "reports" / "benchmark_results.json"
 MODELS_DIR = PROJECT_ROOT / "models"
+
+import streamlit as st  # noqa: E402 — legacy Streamlit UI only
+
 
 @st.cache_data
 def load_dashboard():

@@ -1,9 +1,12 @@
-import streamlit as st
+"""Legacy Streamlit auth/UI module — not imported by Flask API runtime."""
+import logging
 import mysql.connector
 from mysql.connector import Error
 import re as _re_auth
 from services.db_service import get_env
 from services.security_service import hash_password, verify_password
+
+logger = logging.getLogger(__name__)
 
 
 # Helper: strip leading whitespace để Markdown không hiểu là code block
@@ -27,8 +30,9 @@ TEAL3      = "#078a63"
 TEAL_DARK  = "#0a2218"
 TEAL_DARK2 = "#0d2d20"
 
-LOGIN_URL    = "http://127.0.0.1:5500/app/templates/login.html"
-REGISTER_URL = "http://127.0.0.1:5500/app/templates/register.html"
+_FRONTEND_BASE = str(get_env("FRONTEND_URL") or get_env("APP_URL") or "http://localhost:5173").rstrip("/")
+LOGIN_URL    = f"{_FRONTEND_BASE}/login"
+REGISTER_URL = f"{_FRONTEND_BASE}/register"
 
 
 # ══════════════════════════════════════════════════════════════
@@ -140,7 +144,7 @@ def get_connection():
     try:
         return mysql.connector.connect(**DB_CONFIG)
     except Error as e:
-        st.error(f"Lỗi kết nối MySQL: {e}")
+        logger.error("Lỗi kết nối MySQL: %s", e)
         return None
 
 
@@ -176,6 +180,26 @@ _CO_COLS = """
     c.status, c.owner_user_id, c.created_at,
     COALESCE(c.company_type, 'client') AS company_type
 """
+
+
+def log_action(username, action, detail=""):
+    conn = get_connection()
+    if not conn:
+        return
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO audit_log (username, action, detail) VALUES (%s,%s,%s)",
+            (username, action, detail)
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+import streamlit as st  # noqa: E402 — legacy Streamlit UI below; not used by Flask API
 
 
 def _commit_company_to_session(
@@ -460,25 +484,8 @@ def create_google_user(email, full_name):
             "initials": initials, "status": "pending"
         }
     except Error as e:
-        st.error(f"Lỗi tạo user Google: {e}")
+        logger.error("Lỗi tạo user Google: %s", e)
         return None
-    finally:
-        conn.close()
-
-
-def log_action(username, action, detail=""):
-    conn = get_connection()
-    if not conn:
-        return
-    try:
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT INTO audit_log (username, action, detail) VALUES (%s,%s,%s)",
-            (username, action, detail)
-        )
-        conn.commit()
-    except Exception:
-        pass
     finally:
         conn.close()
 

@@ -1,3 +1,4 @@
+"""Legacy Streamlit data scoping — not imported by Flask API runtime."""
 import streamlit as st
 import pandas as pd
 

@@ -172,7 +172,19 @@ def readyz():
         if conn:
             conn.close()
 
-STREAMLIT_URL = get_env("STREAMLIT_URL", "http://localhost:8502")
+FRONTEND_URL = str(get_env("FRONTEND_URL") or get_env("APP_URL") or "http://localhost:5173").rstrip("/")
+
+
+def _post_login_redirect_url(role: str | None) -> str:
+    """React post-login route (matches fiam-frontend/src/lib/postLoginRedirect.ts)."""
+    role_key = str(role or "").strip()
+    if role_key == "SuperAdmin":
+        path = "/platform/overview"
+    elif role_key == "Accountant":
+        path = "/admin/accounting"
+    else:
+        path = "/admin"
+    return f"{FRONTEND_URL}{path}"
 
 
 def _rehash_legacy_password_if_needed(cursor, user_id: int, stored_password: str, plain_password: str) -> None:
@@ -507,8 +519,7 @@ def login():
                 company_name=session_company_name,
                 company_status=session_company_status,
             ),
-            # Giữ tương thích với Streamlit cũ
-            "redirect_url": f"{STREAMLIT_URL}?token={token}",
+            "redirect_url": _post_login_redirect_url(user.get("role")),
         })
 
     except Exception as e:

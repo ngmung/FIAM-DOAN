@@ -63,10 +63,12 @@ benchmark:
 	@echo "⏳ Benchmark Spark vs Pandas..."
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) notebooks/benchmark_spark_vs_pandas.py
 
-# ── Dashboard ────────────────────────────────────────
+# ── Legacy Streamlit UI (archived — React is the primary frontend) ──
 dashboard:
-	@echo "⏳ Starting dashboard..."
-	streamlit run app/streamlit_app.py
+	@echo "⏳ Starting legacy Streamlit UI from archive/legacy_streamlit/ ..."
+	@echo "    Primary UI: cd fiam-frontend && npm run dev"
+	@echo "    Requires: pip install -r requirements.legacy-streamlit.txt"
+	PYTHONPATH=$(PYTHONPATH) streamlit run archive/legacy_streamlit/streamlit_app.py
 
 # ── Clean ────────────────────────────────────────────
 clean:

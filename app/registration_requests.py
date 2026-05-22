@@ -19,14 +19,16 @@ Yêu cầu trước khi dùng:
   3. Tạo bảng rejection_notes (chạy SQL ở cuối file này nếu chưa có)
 
 Author: FIAM Project — 2025
+Legacy Streamlit UI only — not imported by Flask API runtime.
 ═══════════════════════════════════════════════════════════════════
 """
 
-import streamlit as st
 import mysql.connector
 from mysql.connector import Error
 from datetime import datetime
 import pandas as pd
+
+import streamlit as st  # noqa: E402 — legacy Streamlit UI only
 
 # Import từ auth.py — đã có sẵn
 from auth import get_connection, log_action, TEAL, TEAL2, TEAL3

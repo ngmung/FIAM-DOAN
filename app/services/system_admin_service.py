@@ -38,7 +38,9 @@ def get_public_config_snapshot() -> dict[str, Any]:
     return {
         "FIAM_DEFAULT_COMPANY_ID": get_env("FIAM_DEFAULT_COMPANY_ID") or "PB2025",
         "FIAM_USE_DEMO_MART_WHEN_EMPTY": get_env("FIAM_USE_DEMO_MART_WHEN_EMPTY") or "0",
-        "STREAMLIT_URL": get_env("STREAMLIT_URL") or "http://localhost:8502",
+        "FRONTEND_URL": get_env("FRONTEND_URL") or get_env("APP_URL") or "http://localhost:5173",
+        # Legacy key — same as FRONTEND_URL (Streamlit UI archived under archive/legacy_streamlit/)
+        "STREAMLIT_URL": get_env("FRONTEND_URL") or get_env("APP_URL") or "http://localhost:5173",
         "max_upload_mb": upload_mb,
         "db_name": get_env("DB_NAME") or "fiam_db",
     }

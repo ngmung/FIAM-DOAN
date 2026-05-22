@@ -1,3 +1,4 @@
+"""Legacy Streamlit page router — not imported by Flask API runtime."""
 import streamlit as st
 
 
