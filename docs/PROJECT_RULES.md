@@ -12,11 +12,17 @@
 ```
 app/
 ├── api/          ← Flask Blueprints ONLY — không chứa business logic
-├── core/         ← Middleware, decorator (@require_auth)
 ├── services/     ← Toàn bộ business logic — không import trực tiếp từ api/
-├── pages/        ← Streamlit legacy — không thêm logic mới vào đây
-└── main.py       ← Entrypoint duy nhất, chỉ chứa boot + guard
+├── core/         ← Legacy Streamlit auth duplicate (archive compat) — không phải Flask runtime
+├── main.py       ← Entrypoint duy nhất, chỉ chứa boot + guard
+└── auth.py, utils.py, routes.py, data_scope.py, registration_requests.py
+                  ← Legacy Streamlit helpers — KHÔNG import từ Flask API runtime
 ```
+
+**Primary UI:** React SPA tại `fiam-frontend/` — production (Docker/nginx) và local dev (`npm run dev`).
+
+**Legacy UI (optional, reference only):** Streamlit archived tại `archive/legacy_streamlit/`. Chạy local:
+`pip install -r requirements.legacy-streamlit.txt` rồi `make dashboard`. Không có trong Docker/API runtime.
 
 **Quy tắc phân tầng nghiêm ngặt:**
 - `api/` chỉ được gọi `services/` — không viết SQL trực tiếp trong route handler
@@ -38,7 +44,7 @@ src/
 
 **Luồng một chiều, không reverse:** ingestion → bronze → silver → gold → modeling → marts
 
-### Frontend (`fiam-frontend/src/`)
+### Frontend (`fiam-frontend/src/`) — PRIMARY UI
 
 ```
 src/
@@ -49,6 +55,19 @@ src/
 ├── lib/          ← axios.ts, utilities — không đặt business logic ở đây
 └── App.tsx       ← Route definitions — lazy-load tất cả pages
 ```
+
+Mọi tính năng UI mới chỉ thêm vào `fiam-frontend/` — không thêm Streamlit pages.
+
+### Legacy Streamlit archive (`archive/legacy_streamlit/`)
+
+```
+archive/legacy_streamlit/
+├── streamlit_app.py   ← Entry: make dashboard
+└── pages/             ← p01–p07 analytics, admin, superadmin (reference only)
+```
+
+- Không thêm business logic mới vào archive hoặc legacy helpers trong `app/`
+- Archive import legacy modules từ `app/` — Flask runtime không load các module đó
 
 ---
 
@@ -91,7 +110,7 @@ src/
 
 | Loại | Convention | Ví dụ |
 |---|---|---|
-| Streamlit page | `p{NN}_{ten_viet}.py` | `p01_tong_quan.py`, `p03_rui_ro.py` |
+| Streamlit page (archive) | `p{NN}_{ten_viet}.py` under `archive/legacy_streamlit/pages/` | `p01_tong_quan.py`, `p03_rui_ro.py` |
 | Mart CSV | `{name}_v{N}.csv` | `risk_dashboard_table_v2.csv` |
 | Tenant folder | `data/companies/{company_id}/` | `data/companies/PB2025/` |
 | Model file | `{name}_best.pkl` | `risk_model_best.pkl` |
@@ -121,7 +140,8 @@ Nếu thiếu → `RuntimeError` ngay lúc boot, không để crash sau này.
 | `API_DEBUG` | `false` | Debug mode (cấm `true` khi production) |
 | `FIAM_ENV` | `development` | Environment name |
 | `GUNICORN_WORKERS` | `2` | Worker processes |
-| `LEGACY_STREAMLIT_ENABLED` | `false` | Bật/tắt Streamlit |
+| `FRONTEND_URL` | `http://localhost:5173` | React app URL (login redirects, invitation links) |
+| `LEGACY_STREAMLIT_ENABLED` | `false` | Gate trong `archive/legacy_streamlit/streamlit_app.py` — chỉ dùng khi `make dashboard` |
 
 ### Guard production
 
@@ -278,4 +298,4 @@ fix imports after removing app_pages
 
 ---
 
-*Phản ánh codebase tại commit `56c38d5` — 2026-05-12*
+*Phản ánh codebase tại branch `cleanup` — last updated 2026-05-22*

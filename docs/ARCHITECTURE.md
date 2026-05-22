@@ -2,7 +2,7 @@
 
 > **Financial Intelligence & Asset Management**
 > Vietnamese fintech SaaS platform for multi-tenant debt management, risk scoring, and analytics.
-> Last updated: 2026-05-12
+> Last updated: 2026-05-22
 
 ---
 
@@ -40,8 +40,8 @@ FIAM is a **multi-tenant B2B SaaS** platform designed for Vietnamese SMEs to man
 | ETL pipeline | PySpark bronze → silver → gold medallion architecture |
 | File ingestion | Excel/CSV upload → raw Parquet → ETL |
 | Email workflows | Invite, approval, rejection via SMTP |
-| Real-time dashboard | React SPA consuming Flask REST API |
-| Legacy Streamlit UI | Disabled by default (`LEGACY_STREAMLIT_ENABLED=false`) |
+| Real-time dashboard | **Primary UI:** React SPA (`fiam-frontend/`) consuming Flask REST API |
+| Legacy Streamlit UI | Optional reference only — `archive/legacy_streamlit/`; not in API/Docker runtime deps |
 
 ### High-Level Architecture
 
@@ -94,7 +94,7 @@ FIAM is a **multi-tenant B2B SaaS** platform designed for Vietnamese SMEs to man
 | ML framework | scikit-learn, XGBoost | 1.4.0 / 2.0.3 |
 | Explainability | SHAP | 0.44.0 |
 | Experiment tracking | MLflow | 2.11.0 |
-| Legacy UI | Streamlit, Plotly | 1.32.0 / 5.19.0 |
+| Legacy UI (optional, not in runtime) | Streamlit, Plotly | 1.32.0 / 5.19.0 — `requirements.legacy-streamlit.txt` only |
 | Config | python-dotenv | 1.0.1 |
 | Testing | pytest | 8.3.3 |
 | Runtime | Python | 3.11 + Java (for Spark) |
@@ -133,9 +133,11 @@ DOAN/
 │
 ├── app/                          # Flask backend application
 │   ├── main.py                   # ENTRYPOINT — boots Flask + validates env
-│   ├── streamlit_app.py          # Legacy Streamlit entry (disabled by default)
-│   ├── auth.py                   # Session token helpers (legacy compat)
-│   ├── utils.py                  # Shared utilities
+│   ├── auth.py                   # Legacy Streamlit helpers (not imported by Flask API)
+│   ├── utils.py                  # Legacy Streamlit data loaders
+│   ├── routes.py                 # Legacy Streamlit page router
+│   ├── data_scope.py             # Legacy Streamlit RBAC filtering
+│   ├── registration_requests.py  # Legacy Streamlit SuperAdmin page
 │   ├── company_paths.py          # Tenant folder mapping (company_id → disk path)
 │   ├── tenant_workspace.py       # Tenant lifecycle & status management
 │   │
@@ -145,7 +147,7 @@ DOAN/
 │   │   └── upload_api.py         # File upload + ETL job tracking
 │   │
 │   ├── core/
-│   │   └── auth.py               # Token verification middleware decorator
+│   │   └── auth.py               # Legacy Streamlit auth duplicate (archive compat)
 │   │
 │   ├── services/                 # Business logic layer
 │   │   ├── db_service.py         # MySQL connection factory
@@ -160,17 +162,14 @@ DOAN/
 │   │   ├── workspace_company_resolve.py  # Tenant context resolution
 │   │   └── __init__.py
 │   │
-│   ├── pages/                    # Streamlit page modules (legacy)
-│   │   ├── analytics/            # p01–p07 analytics pages
-│   │   ├── company_admin/        # Company admin pages
-│   │   ├── superadmin/           # SuperAdmin pages
-│   │   ├── actions/              # Action management
-│   │   └── ai/                   # AI copilot, alerts, simulation
-│   │
-│   ├── static/                   # Static assets for Streamlit
-│   └── templates/                # Jinja2 templates (login.html, register.html)
+│   └── templates/                # Legacy static HTML templates (superseded by React)
 │
-├── fiam-frontend/                # React SPA
+├── archive/
+│   └── legacy_streamlit/         # Archived Streamlit UI (reference / optional local run)
+│       ├── streamlit_app.py      # Entry: `make dashboard`
+│       └── pages/                # Analytics, admin, superadmin pages
+│
+├── fiam-frontend/                # React SPA — PRIMARY UI
 │   ├── src/
 │   │   ├── pages/
 │   │   │   ├── auth/             # Login, Register, AcceptInvite, PlatformLogin
@@ -252,9 +251,12 @@ DOAN/
 ├── docker-compose.prod.ssl.yml   # Production compose (HTTPS)
 ├── Dockerfile                    # Python 3.11-slim + Java
 ├── Makefile                      # Pipeline orchestration commands
+├── requirements.core.txt         # Flask API runtime (Docker Layer 1)
+├── requirements.data.txt         # ML/Spark deps (Docker Layer 2) — no Streamlit
+├── requirements.legacy-streamlit.txt  # Optional: Streamlit + Plotly for `make dashboard`
 ├── .env.example                  # Environment variable template
 ├── RELEASE_CHECKLIST.md
-└── RUNBOOK.md
+└── docs/RUNBOOK.md
 ```
 
 ---
@@ -359,7 +361,8 @@ LOGIN FLOW
       - If stored is plaintext → bcrypt-upgrade on the fly
    c. If OK → generate 64-byte hex token
    d. INSERT login_sessions (token, user_id, company_id, expires_at=+24h)
-   e. Return {token, user, company_id, role}
+   e. Return {token, user, company_id, role, redirect_url}
+      - redirect_url points to React route under FRONTEND_URL (e.g. /admin, /platform/overview)
 
 3. React authStore:
    - Stores token + user in localStorage
@@ -675,8 +678,8 @@ FROM python:3.11-slim
 | File | Purpose | How it starts |
 |---|---|---|
 | [app/main.py](app/main.py) | Flask API entrypoint | `python app/main.py` or `gunicorn app.main:app` |
-| [app/streamlit_app.py](app/streamlit_app.py) | Legacy Streamlit UI | `streamlit run app/streamlit_app.py` (disabled by default) |
-| [fiam-frontend/src/App.tsx](fiam-frontend/src/App.tsx) | React root + routes | `npm run dev` in `fiam-frontend/` |
+| [fiam-frontend/src/App.tsx](fiam-frontend/src/App.tsx) | **Primary UI** — React SPA | `cd fiam-frontend && npm run dev` |
+| [archive/legacy_streamlit/streamlit_app.py](archive/legacy_streamlit/streamlit_app.py) | Legacy Streamlit UI (optional, not in prod) | `pip install -r requirements.legacy-streamlit.txt && make dashboard` |
 | [sql/fiam_schema_FULL.sql](sql/fiam_schema_FULL.sql) | DB schema init | Auto-run by MySQL container on first boot |
 | [Makefile](Makefile) | Pipeline orchestration | `make all` for full pipeline |
 | [scripts/preflight_check.py](scripts/preflight_check.py) | Pre-deploy validation | `python scripts/preflight_check.py` |
@@ -868,8 +871,19 @@ python app/main.py    # Flask dev server on :5000
 # Terminal 2: Frontend
 cd fiam-frontend
 npm install
-npm run dev           # Vite dev server on :5173
+npm run dev           # Vite dev server on :5173 — PRIMARY UI
 ```
+
+### Optional: Legacy Streamlit UI (reference only)
+
+Not installed in the API/Docker runtime. For local comparison or archaeology only:
+
+```bash
+pip install -r requirements.legacy-streamlit.txt
+make dashboard      # streamlit run archive/legacy_streamlit/streamlit_app.py
+```
+
+Set `LEGACY_STREAMLIT_ENABLED=true` in `.env` to bypass the startup gate in the archived app.
 
 ### Run the ML Pipeline
 
@@ -926,6 +940,7 @@ SESSION_SECRET=...      # 32+ random bytes
 FIAM_ENV=production     # enables prod guards
 API_DEBUG=false         # must be false in production
 GUNICORN_WORKERS=2      # adjust for CPU count
+FRONTEND_URL=http://localhost:5173  # React app URL (login redirects, invitation links)
 
 # Email
 SMTP_HOST=smtp.gmail.com
@@ -934,10 +949,10 @@ SMTP_USER=...
 SMTP_PASSWORD=...
 SMTP_FROM_NAME=FIAM
 
-# Optional
-LEGACY_STREAMLIT_ENABLED=false  # set true to enable Streamlit
+# Optional — legacy Streamlit archive only (not used by Flask API runtime)
+LEGACY_STREAMLIT_ENABLED=false  # set true to run `make dashboard`
 ```
 
 ---
 
-*Generated by architectural analysis of the FIAM codebase — 2026-05-12*
+*Generated by architectural analysis of the FIAM codebase — last updated 2026-05-22*

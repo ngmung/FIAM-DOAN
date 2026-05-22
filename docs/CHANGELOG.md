@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+### Changed — Streamlit decoupling (2026-05-22)
+
+- **Primary UI:** React `fiam-frontend/` — production (Docker/nginx) and local dev
+- Legacy Streamlit UI archived to `archive/legacy_streamlit/streamlit_app.py` (was `app/streamlit_app.py`, `app/pages/`)
+- `streamlit` and `plotly` removed from API/Docker runtime (`requirements.data.txt`); optional via `requirements.legacy-streamlit.txt` + `make dashboard`
+- Login API `redirect_url` and public config use `FRONTEND_URL` (React routes, not Streamlit)
+- Docs aligned: `ARCHITECTURE.md`, `RUNBOOK.md`, `ROADMAP.md`, `KNOWN_ISSUES.md`, `PROJECT_RULES.md`, `CHANGELOG.md`
+
+---
+
 ## [3.0.0] — 2026-05-16
 
 ### Sprint 5 · Release Prep & QA
@@ -59,7 +71,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **H4** `gold_features_from_invoices.py` — `fillna(0.0)` + per-column Inf replacement after feature computation
 - **H7** `auth_api.py` — import switched from frozen-config `services.email_service` to `email_service` (reads config at call time)
 - **H7** `invitation_service.py` — `smtp_config_status()` diagnostic call wrapped in `try/except`
-- **H7** `app/services/email_service.py` — marked deprecated; kept for Streamlit backward-compat only
+- **H7** `app/services/email_service.py` — marked deprecated; frozen-config wrapper kept for legacy archive compat only (Flask runtime uses `email_service.py`)
 
 ---
 

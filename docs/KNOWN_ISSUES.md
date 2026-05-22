@@ -219,9 +219,19 @@ Dashboard sẽ render mà không có risk scores, không có thông báo nào ch
 
 ### M7: Streamlit legacy code tồn tại song song với React
 
-**File:** `app/pages/`, `app/streamlit_app.py`
+**Status:** ✅ Runtime decoupled (2026-05-22)
 
-**Vấn đề:** Streamlit bị disabled nhưng code vẫn còn, cần maintain dependencies (`streamlit==1.32.0`, `plotly==5.19.0`). Tăng Docker image size và maintenance burden.
+**File:** `archive/legacy_streamlit/`, legacy helpers in `app/auth.py`, `app/utils.py`, `app/routes.py`, `app/data_scope.py`, `app/registration_requests.py`
+
+**Đã xử lý:**
+- **Primary UI:** React `fiam-frontend/` — production (Docker/nginx) và local dev (`npm run dev`)
+- **Runtime:** Flask API/Docker **không** cài Streamlit (`streamlit`/`plotly` removed khỏi `requirements.data.txt`)
+- **Archive:** Streamlit UI moved to `archive/legacy_streamlit/streamlit_app.py`
+- **Optional local run:** `pip install -r requirements.legacy-streamlit.txt` then `make dashboard`
+
+**Còn lại (low priority):**
+- Legacy Python modules trong `app/` vẫn tồn tại vì archive import chúng — Flask runtime không load
+- Có thể xóa hoàn toàn sau khi archive self-contained hoặc copy modules vào `archive/`
 
 ---
 

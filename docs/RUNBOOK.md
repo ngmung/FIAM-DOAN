@@ -44,17 +44,31 @@ cp .env.example .env
 
 ## 3. Local Development
 
+**Primary UI:** React SPA in `fiam-frontend/`. Flask serves `/api/*` only — no Streamlit in the default dev stack.
+
 ```bash
-# Backend
+# Backend (API)
 python app/main.py
 
-# Frontend (separate terminal)
+# Frontend — PRIMARY UI (separate terminal)
 cd fiam-frontend
 npm install
 npm run dev
 ```
 
 Frontend dev proxy: `VITE_API_URL` defaults to `http://localhost:5000` — Vite proxies `/api/*` to Flask.
+
+Open **http://localhost:5173** for login, dashboard, and SuperAdmin flows.
+
+### Optional: Legacy Streamlit UI (reference only)
+
+Not part of production. Not installed in the Docker API image.
+
+```bash
+pip install -r requirements.legacy-streamlit.txt
+# Set LEGACY_STREAMLIT_ENABLED=true in .env to bypass archive startup gate
+make dashboard   # runs archive/legacy_streamlit/streamlit_app.py
+```
 
 ---
 

@@ -22,12 +22,15 @@ def test_risk_model_exists():
 
 
 def test_early_warning_model_exists():
-    assert Path("models/early_warning_model.pkl").exists()
+    assert Path("models/early_warning_30d.pkl").exists()
     import json
-    meta = json.load(open("models/early_warning_meta.json"))
-    assert meta["hit_rate_top30"] >= 0.65, \
-        f"Hit@30 quá thấp: {meta['hit_rate_top30']}"
-    print(f"✅ Early warning: Hit@30={meta['hit_rate_top30']:.1%}")
+    meta = json.load(open("models/early_warning_30d_meta.json", encoding="utf-8"))
+    test_metrics = meta["test_metrics"]
+    # Unified pipeline: precision@top20% replaces legacy hit_rate_top30
+    precision_top20 = test_metrics["precision_top20"]
+    assert precision_top20 >= 0.30, \
+        f"Precision@Top20 quá thấp: {precision_top20}"
+    print(f"✅ Early warning: Precision@Top20={precision_top20:.1%}")
 
 
 def test_forecast_model_exists():

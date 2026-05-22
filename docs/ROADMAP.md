@@ -167,12 +167,18 @@ Mục tiêu: Hoàn thiện các tính năng còn thiếu hoặc partial.
 
 ---
 
-### 2.6 Remove Streamlit dependency [M7]
+### 2.6 Streamlit decoupling [M7] — ✅ Done (2026-05-22)
 
-**Scope:**
-- Xác nhận `LEGACY_STREAMLIT_ENABLED=false` là permanent
-- Xóa `app/pages/`, `app/streamlit_app.py`, và dependencies Streamlit
-- Giảm Docker image size từ ~1.2 GB xuống ~800 MB (estimate)
+**Completed:**
+- React `fiam-frontend/` confirmed as **primary UI** (prod + dev)
+- Streamlit/plotly removed from API runtime (`requirements.data.txt`)
+- Legacy UI archived to `archive/legacy_streamlit/streamlit_app.py`
+- Optional deps isolated in `requirements.legacy-streamlit.txt`; run via `make dashboard`
+- Login `redirect_url` and public config use `FRONTEND_URL` (React routes)
+
+**Future cleanup (optional):**
+- Make `archive/legacy_streamlit/` fully self-contained (stop importing `app/auth.py` et al.)
+- Remove remaining legacy modules from `app/` once archive is standalone
 
 ---
 
@@ -284,7 +290,7 @@ Phase 1:
   
 Phase 2:
   2.2 Model versioning ─────────────────► Phase 4 AI
-  2.6 Remove Streamlit ─────────────────► (independent, cleanup)
+  2.6 Streamlit decoupling ─────────────► ✅ Done (archive + optional deps)
   
 Phase 3:
   3.2 Object storage ───────────────────► 3.3 Horizontal scaling
