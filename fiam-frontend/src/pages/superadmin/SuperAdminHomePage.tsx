@@ -34,9 +34,9 @@ import {
 } from "recharts"
 import { ErpWorkbenchShell } from "@/components/layout/ErpWorkbenchShell"
 import { useAuthStore } from "@/stores/authStore"
-import { usePlatformDashboard } from "@/hooks/useSuperAdmin"
+import { usePlatformDashboard, useAIQualitySummary } from "@/hooks/useSuperAdmin"
 import { getPostLoginPath } from "@/lib/postLoginRedirect"
-import type { PlatformKpiCard } from "@/services/systemAdmin.service"
+import type { AIQualitySummary, PlatformKpiCard } from "@/services/systemAdmin.service"
 import "./SuperAdminHomePage.css"
 
 const KPI_ICONS: Record<string, LucideIcon> = {
@@ -190,10 +190,100 @@ function PoPanel({
   )
 }
 
+function AIQualityCard({
+  summary,
+  isPending,
+}: {
+  summary: AIQualitySummary | null
+  isPending: boolean
+}) {
+  if (isPending) {
+    return (
+      <div className="flex justify-center py-10">
+        <Loader2 className="size-5 animate-spin text-slate-400" />
+      </div>
+    )
+  }
+
+  if (!summary || summary.total_scored === 0) {
+    return (
+      <div className="flex flex-col items-center py-8 text-center gap-2">
+        <Bot className="size-10 text-slate-300" strokeWidth={1.25} />
+        <p className="text-sm font-semibold text-slate-700 m-0">Chưa có đủ dữ liệu benchmark</p>
+        <p className="text-xs text-slate-500 m-0">
+          Chấm điểm trong <code>manual_eval_sheet_v1.csv</code> rồi chạy{" "}
+          <code>summarize_eval.py</code>
+        </p>
+      </div>
+    )
+  }
+
+  const pct = (r: number | undefined) =>
+    r != null ? `${(r * 100).toFixed(0)}%` : "—"
+  const fmt = (n: number | undefined) => (n != null ? n.toFixed(2) : "—")
+
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+          Câu đã chấm
+        </span>
+        <span className="text-2xl font-extrabold text-slate-900 tabular-nums">
+          {summary.total_scored}
+        </span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+          Base avg
+        </span>
+        <span className="text-2xl font-extrabold text-slate-600 tabular-nums">
+          {fmt(summary.base_avg)}
+        </span>
+        <span className="text-[11px] text-slate-400">/ 5</span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-500">
+          LoRA avg
+        </span>
+        <span className="text-2xl font-extrabold text-indigo-700 tabular-nums">
+          {fmt(summary.lora_avg)}
+        </span>
+        <span className="text-[11px] text-slate-400">/ 5</span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600">
+          LoRA thắng
+        </span>
+        <span className="text-lg font-bold text-emerald-700 tabular-nums">
+          {summary.lora_wins ?? 0}{" "}
+          <span className="text-sm font-medium text-emerald-500">({pct(summary.lora_win_rate)})</span>
+        </span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600">
+          Base thắng
+        </span>
+        <span className="text-lg font-bold text-amber-700 tabular-nums">
+          {summary.base_wins ?? 0}{" "}
+          <span className="text-sm font-medium text-amber-500">({pct(summary.base_win_rate)})</span>
+        </span>
+      </div>
+      <div className="flex flex-col gap-0.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">Hòa</span>
+        <span className="text-lg font-bold text-slate-600 tabular-nums">
+          {summary.ties ?? 0}{" "}
+          <span className="text-sm font-medium text-slate-400">({pct(summary.tie_rate)})</span>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export default function SuperAdminHomePage() {
   const role = useAuthStore((s) => s.user?.role)
   const user = useAuthStore((s) => s.user)
   const { data, isPending, isError, error, refetch } = usePlatformDashboard()
+  const { data: aiSummary, isPending: aiSummaryPending } = useAIQualitySummary()
 
   if (role !== "SuperAdmin") {
     return <Navigate to={getPostLoginPath(role)} replace />
@@ -489,6 +579,14 @@ export default function SuperAdminHomePage() {
             </div>
           </PoPanel>
         </div>
+
+        <PoPanel
+          className="mt-4"
+          title="AI Quality"
+          description="Benchmark LoRA vs Base model — đánh giá thủ công thang 1–5."
+        >
+          <AIQualityCard summary={aiSummary ?? null} isPending={aiSummaryPending} />
+        </PoPanel>
 
         <PoPanel
           className="mt-4"

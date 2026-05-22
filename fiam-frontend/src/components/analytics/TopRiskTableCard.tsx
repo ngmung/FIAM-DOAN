@@ -87,7 +87,8 @@ export default function TopRiskTableCard({ limit = 5 }: Props) {
               {customers.map((c) => {
                 const grp = riskGroupFromScore(c.risk_score)
                 const hasWarning = !!c.data_quality_warning
-                const ratio = (!hasWarning && c.total_debt > 0) ? (c.overdue_debt / c.total_debt) * 100 : 0
+                const overdueDebt = c.overdue_debt ?? 0
+                const ratio = (!hasWarning && c.total_debt > 0) ? (overdueDebt / c.total_debt) * 100 : 0
                 const positiveIsGood = c.risk_score < 70
 
                 return (
@@ -112,7 +113,7 @@ export default function TopRiskTableCard({ limit = 5 }: Props) {
                         : fmtTy(c.total_debt)}
                     </td>
                     <td className="py-2.5 px-2 text-right font-medium tabular-nums text-rose-700 whitespace-nowrap">
-                      {hasWarning ? "—" : fmtTy(c.overdue_debt)}
+                      {hasWarning ? "—" : fmtTy(overdueDebt)}
                     </td>
                     <td className="py-2.5 px-2 text-right tabular-nums text-gray-700">
                       {hasWarning ? "—" : (ratio >= 100 ? "—" : `${ratio.toFixed(1)}%`)}

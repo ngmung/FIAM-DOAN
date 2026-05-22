@@ -16,7 +16,7 @@ STEPS = {
     "silver":   ("Silver layer — monthly summary",   "src/silver/silver_from_invoices.py"),
     "gold":     ("Gold layer — feature engineering", "src/gold/gold_features_from_invoices.py"),
     "train":    ("Train Risk Model + MLflow",        "src/modeling/train_risk_model.py"),
-    "warning":  ("Train Early Warning Model",        "src/modeling/train_early_warning_model.py"),
+    "warning":  ("Train Early Warning Model",        "src/ml/train_early_warning_model.py"),
     "forecast": ("Train Forecast Model",             "src/modeling/train_forecast_model.py"),
     "shap":     ("SHAP explanation",                 "src/modeling/shap_analysis.py"),
     "narrative":("Narrative tiếng Việt",             "src/business_logic/narrative_generator.py"),

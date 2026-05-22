@@ -169,6 +169,17 @@ export function useUsageSnapshot() {
   })
 }
 
+export function useAIQualitySummary() {
+  const role = useAuthStore((s) => s.user?.role)
+  const enabled = role === "SuperAdmin"
+  return useQuery({
+    queryKey: ["system", "ai-quality-summary"],
+    queryFn: () => systemAdminService.getAIQualitySummary(),
+    enabled,
+    staleTime: 60_000,
+  })
+}
+
 export function useBootstrapTenant() {
   const qc = useQueryClient()
   return useMutation({

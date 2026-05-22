@@ -123,6 +123,27 @@ export type PlatformKpiCard = {
   status: "ok" | "warn" | "bad" | "neutral"
 }
 
+export type AIQualitySummary = {
+  total_scored: number
+  message?: string
+  base_avg?: number
+  lora_avg?: number
+  lora_wins?: number
+  base_wins?: number
+  ties?: number
+  lora_win_rate?: number
+  base_win_rate?: number
+  tie_rate?: number
+  breakdown?: Record<string, {
+    n: number
+    base_avg: number
+    lora_avg: number
+    lora_wins: number
+    base_wins: number
+    ties: number
+  }>
+}
+
 export type SystemHealthRow = {
   id: string
   label: string
@@ -535,6 +556,14 @@ export const systemAdminService = {
       "/system/usage-snapshot"
     )
     if (!data.ok || !data.data) throw new Error("Không đọc được usage.")
+    return data.data
+  },
+
+  async getAIQualitySummary(): Promise<AIQualitySummary> {
+    const { data } = await apiClient.get<{ ok: boolean; data: AIQualitySummary }>(
+      "/system/ai-quality-summary"
+    )
+    if (!data.ok || !data.data) throw new Error("Không đọc được AI quality summary.")
     return data.data
   },
 

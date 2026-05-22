@@ -1479,6 +1479,24 @@ def api_system_bootstrap_tenant():
     return jsonify({"ok": True, "message": msg, "data": payload})
 
 
+_EVAL_SUMMARY_PATH = ROOT_DIR.parent / "evaluation" / "results" / "eval_summary_v1.json"
+_EVAL_SUMMARY_DEFAULT = {"total_scored": 0, "message": "No evaluation summary available"}
+
+
+@app.route("/api/system/ai-quality-summary", methods=["GET"])
+def api_system_ai_quality_summary():
+    _, err = _require_superadmin()
+    if err:
+        return err
+    try:
+        if not _EVAL_SUMMARY_PATH.exists():
+            return jsonify({"ok": True, "data": _EVAL_SUMMARY_DEFAULT})
+        data = json.loads(_EVAL_SUMMARY_PATH.read_text(encoding="utf-8"))
+        return jsonify({"ok": True, "data": data})
+    except Exception as e:
+        return jsonify({"ok": False, "message": str(e)}), 500
+
+
 @app.route("/api/invitations", methods=["GET"])
 def api_list_invitations():
     auth_header = request.headers.get("Authorization", "")
